@@ -135,6 +135,20 @@ def cmd_move(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_moveto(args: argparse.Namespace) -> int:
+    from . import cursor
+
+    with JDKeyDevice() as km:
+        before = cursor.position()
+        steps = km.move_to(args.x, args.y, tolerance=args.tolerance)
+        after = cursor.position()
+    print(f"{before} -> {after}  目标 ({args.x}, {args.y})  用了 {steps} 步")
+    if abs(after[0] - args.x) > args.tolerance or abs(after[1] - args.y) > args.tolerance:
+        print("未能收敛到目标（可能被屏幕边缘钳位）", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_click(args: argparse.Namespace) -> int:
     btn = BUTTONS[args.button]
     with JDKeyDevice() as km:
@@ -199,6 +213,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-r", "--repeat", type=int, default=1)
     sp.add_argument("--step-delay", type=float, default=0.0)
     sp.set_defaults(func=cmd_move)
+
+    sp = sub.add_parser("moveto", help="绝对定位到屏幕坐标（闭环，误差几个像素内）")
+    sp.add_argument("x", type=int)
+    sp.add_argument("y", type=int)
+    sp.add_argument("-t", "--tolerance", type=int, default=2, help="允许误差像素数")
+    sp.set_defaults(func=cmd_moveto)
 
     sp = sub.add_parser("click", help="点击鼠标键")
     sp.add_argument("button", nargs="?", default="left", choices=sorted(BUTTONS))

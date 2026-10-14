@@ -27,11 +27,15 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from enum import IntEnum
 from typing import Iterable, Sequence
 
 import hid
+
+from . import cursor as _cursor
+from .cursor import CursorUnsupportedError
 
 __all__ = [
     "JDKeyError",
@@ -440,11 +444,113 @@ class JDKeyDevice:
         self._write_body(build_mouse_report(buttons, dx, dy))
 
     def move(self, dx: int, dy: int, *, step_delay: float = 0.0) -> None:
-        """相对移动鼠标，自动把超出 ±127 的位移拆成多步。"""
+        """相对移动鼠标，自动把超出 ±127 的位移拆成多步。
+
+        .. note::
+           这是**开环**移动：报文里写的位移不等于屏幕像素（受 Windows
+           指针加速影响）。需要落到确定坐标请用 :meth:`move_to`。
+        """
         for sx, sy in _split_move(dx, dy):
             self.mouse(0, sx, sy)
             if step_delay:
                 time.sleep(step_delay)
+
+    def _await_settled(
+        self,
+        before: tuple[int, int] | None,
+        *,
+        interval: float = 0.005,
+        effect_timeout: float = 0.15,
+        stable_timeout: float = 0.4,
+    ) -> tuple[int, int]:
+        """等待光标落定后返回位置。
+
+        分两个阶段，缺一不可：
+
+        1. **确认位移生效**：报文从我们写出到光标真正移动是异步的，
+           若不等就连续读两次，很容易读到「两次相同的旧位置」而误判为稳定。
+           所以先等到位置与 ``before`` 不同。
+        2. **确认已稳定**：再等到连续两次读数一致。
+
+        ``before`` 为 None 时跳过第 1 阶段。
+        """
+        prev = _cursor.position()
+        if before is not None and prev != before:
+            pass  # 位移已经生效
+        elif before is not None:
+            # 等位移生效（撞到屏幕边缘时可能一直不生效，靠超时退出）
+            deadline = time.monotonic() + effect_timeout
+            while time.monotonic() < deadline:
+                time.sleep(interval)
+                cur = _cursor.position()
+                if cur != before:
+                    prev = cur
+                    break
+                prev = cur
+        # 等稳定
+        deadline = time.monotonic() + stable_timeout
+        while time.monotonic() < deadline:
+            time.sleep(interval)
+            cur = _cursor.position()
+            if cur == prev:
+                return cur
+            prev = cur
+        return prev
+
+    def move_to(
+        self,
+        x: int,
+        y: int,
+        *,
+        tolerance: int = 2,
+        max_steps: int = 60,
+        settle: float = 0.005,
+        max_step: int = 30,
+        initial_gain: float = 0.6,
+    ) -> int:
+        """**闭环**把光标移到屏幕坐标 ``(x, y)``，返回实际用掉的步数。
+
+        设备只能做相对移动，且系统会对位移做指针加速（非线性、与速度相关），
+        因此绝对定位只能靠「移动 → 读回位置 → 修正」迭代收敛。
+
+        算法要点：
+
+        - **等位置落定**：报文生效是异步的，直接读会读到滞后值，
+          所以每次判断前都先确认位移生效、再确认稳定（见 :meth:`_await_settled`）。
+        - **单步幅度压小**（``max_step``）：位移越大放大越明显，
+          小步长的响应更接近线性、更可预测。
+        - **自适应阻尼**：一旦发现某步没让距离变小（过冲了），
+          就把 ``gain`` 减半，逐步逼近而不再振荡。
+
+        :param tolerance: 允许的最终误差（像素）。
+        :param max_steps: 最大迭代次数；到上限仍未收敛就返回该值。
+        :param settle: 判断落定时的轮询间隔（秒）。
+        :param max_step: 单次报文的位移上限（≤127）。
+        :param initial_gain: 初始阻尼系数（0~1）。
+        """
+        if not _cursor.is_supported():
+            raise CursorUnsupportedError(
+                f"move_to 需要读取光标位置，当前平台 {sys.platform} 不支持"
+            )
+        gain = initial_gain
+        prev_dist: int | None = None
+        pos = self._await_settled(None, interval=settle)
+        for step in range(1, max_steps + 1):
+            cx, cy = pos
+            ex, ey = x - cx, y - cy
+            dist = max(abs(ex), abs(ey))
+            if dist <= tolerance:
+                return step - 1
+            if prev_dist is not None and dist >= prev_dist:
+                gain = max(gain * 0.5, 0.06)  # 没变好 → 过冲，收敛阻尼
+            prev_dist = dist
+            self.mouse(
+                0,
+                _axis_step(ex, gain, max_step),
+                _axis_step(ey, gain, max_step),
+            )
+            pos = self._await_settled(pos, interval=settle)
+        return max_steps
 
     def move_to_start(self, *, steps: int = 1) -> None:
         """把指针尽量推到屏幕左上角（用于相对定位前的归零）。"""
@@ -471,6 +577,21 @@ class JDKeyDevice:
         self.mouse(0)
 
     # ------------------------------------------------------------------ 工具
+
+
+def _axis_step(delta: int, gain: float, max_step: int = 30) -> int:
+    """单轴步进量：按 gain 阻尼、限制幅度，且不能因取整变成 0。
+
+    限制单步幅度很重要：系统的指针加速是非线性的，位移越大放大越狠，
+    小步长的响应更接近线性、更可预测。
+    """
+    if delta == 0:
+        return 0
+    limit = max(1, min(127, max_step))
+    step = int(round(delta * gain))
+    if step == 0:
+        step = 1 if delta > 0 else -1
+    return max(-limit, min(limit, step))
 
 
 def _split_move(dx: int, dy: int) -> list[tuple[int, int]]:

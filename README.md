@@ -42,7 +42,8 @@ from autobot import JDKeyDevice, Mode, Modifier, MouseButton
 with JDKeyDevice() as km:
     km.press("a", modifiers=Modifier.LSHIFT)      # Shift+A
     km.type_text("hello123")
-    km.move(120, 0)                               # 超过 ±127 会自动拆成多步
+    km.move(120, 0)                               # 相对移动（开环，超过 ±127 自动拆分）
+    km.move_to(960, 540)                          # 绝对定位（闭环，误差 ≤2px）
     km.click(MouseButton.LEFT)
     km.key_down("w")                              # 按住不放
     km.key_up()
@@ -86,7 +87,8 @@ mode 与官方 `MODE_*` 宏是**错位映射**的（官方 DLL 内部做了转�
 
 - **鼠标位移受 Windows 指针加速放大**：报文里的位移 ≠ 屏幕像素。
   实测「指针速度 10/20 + 加速开」时，发送 40px 实际走了 57px，发送 300px 实际走了 743px。
-  精确定位请用 `GetCursorPos` 做闭环，或把目标机的指针速度设为 6/11 并关闭加速。
+  **开环定位（`move()`）不可能做到像素级准确**；要精确落点请用 **`move_to()`**（闭环，
+  实测 1px 容差下 10/10 达标、平均 97ms）。
 - **鼠标的 `dx`/`dy` 是 int8**：只有 `-128 ~ +127`。`+128` 会被当成 `-128`。
   `JDKeyDevice.move()` 已自动拆分，但 `mouse()` 是裸接口，不做保护。
 - **鼠标按键是状态保持的**：按下后不再次发送就不会弹起，务必配对调用。
@@ -110,13 +112,15 @@ autobot/
 ├─ src/autobot/
 │  ├─ __init__.py                     对外导出
 │  ├─ jdkey.py                        驱动核心：报文构造 + 设备打开 + 键鼠 API
+│  ├─ cursor.py                       光标位置读取（闭环定位用，Windows）
 │  └─ cli.py                          命令行工具
 ├─ tests/
 │  └─ test_protocol.py                协议层单元测试（69 项，不需要设备）
 ├─ scripts/
 │  ├─ probe.py                        枚举接口、解析 HID 报文描述符
 │  ├─ test_interfaces.py              判定哪个接口是控制通道（全 0 报文，无害）
-│  └─ selftest.py                     真机功能自测（会真的动鼠标按键盘）
+│  ├─ selftest.py                     真机功能自测（会真的动鼠标按键盘）
+│  └─ test_move_to.py                 闭环绝对定位精度与耗时实测
 ├─ docs/
 │  ├─ protocol.md                     ★ 完整通信协议（逆向所得）
 │  ├─ reverse-engineering.md          逆向过程与证据（RVA、机器码、自证方法）

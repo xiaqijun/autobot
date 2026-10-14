@@ -1,0 +1,14 @@
+{
+  // OpenCode 项目配置 —— 文档 https://opencode.ai/v2/docs/config
+  "$schema": "https://opencode.ai/config.json",
+
+  // 新建工作树（工作区）的父目录。
+  // 相对路径基于本项目的 canonical checkout（即仓库根 D:\github\autobot）解析，
+  // 所以 ".." 指向 D:\github，最终落点为：D:\github\worktrees\<工作树名字>
+  //
+  // 不配置时的默认位置在服务端数据目录：
+  //   C:\Users\<用户>\.local\share\opencode\worktree\<项目哈希>\<名字>
+  "worktree": {
+    "directory": "../worktrees"
+  }
+}

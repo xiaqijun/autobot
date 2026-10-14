@@ -27,9 +27,14 @@ uv run autobot key a                      # 按一次 a
 uv run autobot key a --shift              # Shift+A
 uv run autobot key enter --hold 0.5       # 按住 Enter 半秒
 uv run autobot text "Hello world"         # 输入一段文本
+uv run autobot text "Hello world" -H      # 拟人打字（间隔不等、偶发停顿）
 uv run autobot hotkey ctrl shift esc      # 同时按下多个键
 uv run autobot move 50 -20                # 相对移动鼠标
+uv run autobot move 300 150 -H            # 拟人轨迹移动
+uv run autobot moveto 960 540             # 绝对定位（闭环，误差 ≤2px）
+uv run autobot moveto 960 540 -H          # 拟人接近（容差放宽）
 uv run autobot click right --count 2      # 右键双击
+uv run autobot click left -H              # 拟人点击
 uv run autobot press left                 # 按住左键不放
 uv run autobot release                    # 松开所有鼠标键和键盘键
 ```
@@ -37,16 +42,27 @@ uv run autobot release                    # 松开所有鼠标键和键盘键
 ### 作为库使用
 
 ```python
+import random
 from autobot import JDKeyDevice, Mode, Modifier, MouseButton
+from autobot.human import HumanProfile
 
 with JDKeyDevice() as km:
+    # ── 直接控制（快、准）
     km.press("a", modifiers=Modifier.LSHIFT)      # Shift+A
     km.type_text("hello123")
     km.move(120, 0)                               # 相对移动（开环，超过 ±127 自动拆分）
     km.move_to(960, 540)                          # 绝对定位（闭环，误差 ≤2px）
     km.click(MouseButton.LEFT)
-    km.key_down("w")                              # 按住不放
-    km.key_up()
+
+    # ── 拟人化操作（像人，不追求精准）
+    rng = random.Random()                         # 用同一个随机源可复现
+    km.move_human(400, -200, rng=rng)             # 弯曲轨迹 + 变速 + 抖动
+    km.move_to_human(960, 540, rng=rng)           # 拟人接近 + 小幅修正
+    km.click_human(rng=rng)                       # 停顿、随机按住时长
+    km.type_human("hello world", rng=rng)         # 击键间隔不等、偶发停顿
+
+    # 或整体调参
+    km.type_human("lorem ipsum", profile=HumanProfile(speed=1.4, typo_prob=0.03))
 ```
 
 ---
@@ -112,15 +128,20 @@ autobot/
 ├─ src/autobot/
 │  ├─ __init__.py                     对外导出
 │  ├─ jdkey.py                        驱动核心：报文构造 + 设备打开 + 键鼠 API
+│  ├─ human.py                        拟人化模型：轨迹规划、节奏、打字
 │  ├─ cursor.py                       光标位置读取（闭环定位用，Windows）
 │  └─ cli.py                          命令行工具
 ├─ tests/
-│  └─ test_protocol.py                协议层单元测试（69 项，不需要设备）
+│  ├─ test_protocol.py                协议层单元测试（69 项，不需要设备）
+│  └─ test_human.py                   拟人轨迹单元测试（20 项，不需要设备）
 ├─ scripts/
 │  ├─ probe.py                        枚举接口、解析 HID 报文描述符
 │  ├─ test_interfaces.py              判定哪个接口是控制通道（全 0 报文，无害）
 │  ├─ selftest.py                     真机功能自测（会真的动鼠标按键盘）
-│  └─ test_move_to.py                 闭环绝对定位精度与耗时实测
+│  ├─ test_move_to.py                 闭环绝对定位精度与耗时实测
+│  ├─ test_acceleration.py            指针加速曲线实测
+│  ├─ test_human_path.py              拟人轨迹可视化对比（ASCII 画轨迹）
+│  └─ test_report_rate.py             报文吞吐测量
 ├─ docs/
 │  ├─ protocol.md                     ★ 完整通信协议（逆向所得）
 │  ├─ reverse-engineering.md          逆向过程与证据（RVA、机器码、自证方法）

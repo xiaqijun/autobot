@@ -124,14 +124,20 @@ def cmd_hold(args: argparse.Namespace) -> int:
 
 def cmd_text(args: argparse.Namespace) -> int:
     with JDKeyDevice() as km:
-        km.type_text(args.text, interval=args.interval)
+        if args.human:
+            km.type_human(args.text)
+        else:
+            km.type_text(args.text, interval=args.interval)
     return 0
 
 
 def cmd_move(args: argparse.Namespace) -> int:
     with JDKeyDevice() as km:
         for _ in range(args.repeat):
-            km.move(args.dx, args.dy, step_delay=args.step_delay)
+            if args.human:
+                km.move_human(args.dx, args.dy)
+            else:
+                km.move(args.dx, args.dy, step_delay=args.step_delay)
     return 0
 
 
@@ -140,6 +146,11 @@ def cmd_moveto(args: argparse.Namespace) -> int:
 
     with JDKeyDevice() as km:
         before = cursor.position()
+        if args.human:
+            err = km.move_to_human(args.x, args.y, tolerance=max(2, args.tolerance))
+            after = cursor.position()
+            print(f"{before} -> {after}  目标 ({args.x}, {args.y})  拟人轨迹，误差 {err}px")
+            return 0
         steps = km.move_to(args.x, args.y, tolerance=args.tolerance)
         after = cursor.position()
     print(f"{before} -> {after}  目标 ({args.x}, {args.y})  用了 {steps} 步")
@@ -153,7 +164,10 @@ def cmd_click(args: argparse.Namespace) -> int:
     btn = BUTTONS[args.button]
     with JDKeyDevice() as km:
         for _ in range(args.count):
-            km.click(btn, hold=args.hold)
+            if args.human:
+                km.click_human(btn)
+            else:
+                km.click(btn, hold=args.hold)
             if args.interval:
                 time.sleep(args.interval)
     return 0
@@ -205,6 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("text", help="输入一段可见 ASCII 文本")
     sp.add_argument("text")
     sp.add_argument("-i", "--interval", type=float, default=0.03, help="按键间隔秒数")
+    sp.add_argument("-H", "--human", action="store_true", help="拟人打字（间隔不等、偶发停顿）")
     sp.set_defaults(func=cmd_text)
 
     sp = sub.add_parser("move", help="相对移动鼠标（自动拆分超 ±127 的位移）")
@@ -212,12 +227,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("dy", type=int)
     sp.add_argument("-r", "--repeat", type=int, default=1)
     sp.add_argument("--step-delay", type=float, default=0.0)
+    sp.add_argument("-H", "--human", action="store_true", help="拟人轨迹（弯曲路径 + 变速 + 抖动）")
     sp.set_defaults(func=cmd_move)
 
     sp = sub.add_parser("moveto", help="绝对定位到屏幕坐标（闭环，误差几个像素内）")
     sp.add_argument("x", type=int)
     sp.add_argument("y", type=int)
     sp.add_argument("-t", "--tolerance", type=int, default=2, help="允许误差像素数")
+    sp.add_argument("-H", "--human", action="store_true", help="拟人轨迹接近目标（容差放宽）")
     sp.set_defaults(func=cmd_moveto)
 
     sp = sub.add_parser("click", help="点击鼠标键")
@@ -225,6 +242,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-c", "--count", type=int, default=1)
     sp.add_argument("--hold", type=float, default=0.05)
     sp.add_argument("--interval", type=float, default=0.1)
+    sp.add_argument("-H", "--human", action="store_true", help="拟人点击（按住时长随机）")
     sp.set_defaults(func=cmd_click)
 
     sp = sub.add_parser("press", help="按住鼠标键不放")

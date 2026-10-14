@@ -578,6 +578,32 @@ class JDKeyDevice:
         """松开所有鼠标键。"""
         self.mouse(0)
 
+    # ------------------------------------------------------------------ 拟人化
+
+    def move_human(self, dx: int, dy: int, **kw) -> None:
+        """以拟人轨迹做相对移动（弯曲路径 + 变速 + 抖动）。见 :mod:`autobot.human`。"""
+        from .human import human_move
+
+        human_move(self, dx, dy, **kw)
+
+    def move_to_human(self, x: int, y: int, *, tolerance: int = 12, **kw) -> int:
+        """拟人地移动到绝对坐标，返回最终误差（像素）。"""
+        from .human import human_move_to
+
+        return human_move_to(self, x, y, tolerance=tolerance, **kw)
+
+    def click_human(self, button: MouseButton = MouseButton.LEFT, **kw) -> None:
+        """拟人点击：按下前停顿、按住时长随机、松手后偶尔带尾动。"""
+        from .human import human_click
+
+        human_click(self, button, **kw)
+
+    def type_human(self, text: str, **kw) -> None:
+        """拟人打字：击键间隔不等、按键时长随机、偶发停顿。"""
+        from .human import human_type
+
+        human_type(self, text, **kw)
+
     # ------------------------------------------------------------------ 工具
 
 

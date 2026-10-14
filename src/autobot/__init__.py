@@ -1,0 +1,46 @@
+"""autobot —— JDKEY 自动键鼠控制库。
+
+直接通过 HID 输出报文驱动设备，不依赖官方 AutoKeyBoard.dll。
+协议说明见 ``docs/protocol.md``。
+"""
+
+from __future__ import annotations
+
+from .jdkey import (
+    BODY_SIZE,
+    CONTROL_USAGE,
+    CONTROL_USAGE_PAGE,
+    KEYS,
+    KEY,
+    PID,
+    REPORT_ID,
+    VID,
+    WRITE_SIZE,
+    DeviceNotFound,
+    JDKeyDevice,
+    JDKeyError,
+    Mode,
+    Modifier,
+    MouseButton,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "JDKeyDevice",
+    "JDKeyError",
+    "DeviceNotFound",
+    "Mode",
+    "Modifier",
+    "MouseButton",
+    "KEY",
+    "KEYS",
+    "VID",
+    "PID",
+    "REPORT_ID",
+    "BODY_SIZE",
+    "WRITE_SIZE",
+    "CONTROL_USAGE_PAGE",
+    "CONTROL_USAGE",
+    "__version__",
+]

@@ -1,0 +1,526 @@
+"""JDKEY 自动键盘鼠标（AutoKeyBoard）驱动。
+
+设备：九鼎 JDKEY 自动键鼠，USB HID，VID 0x16C0 / PID 0x0900。
+本模块直接通过 HID 输出报文控制设备，不依赖官方 AutoKeyBoard.dll。
+
+协议（逆向所得，详见 docs/protocol.md）：
+
+    设备是 USB 复合设备，对外暴露 3 个 HID 顶层集合：
+
+    ┌── 接口 0 (MI_00) ──┬── Col01  usage_page=0x01 usage=0x06  键盘（只读，1 字节 LED 输出报文）
+    │                    └── Col02  usage_page=0x01 usage=0x02  鼠标（只读）
+    └── 接口 1 (MI_01) ──────  usage_page=0xFFA0 usage=0xA2   控制通道（64 字节「输出」报文）
+
+    所有控制命令都写往接口 1 的 64 字节输出报文：
+
+      Report ID 占位(0x00) + 报文体(64 字节)
+      = 65 字节
+
+    键盘报文体：
+      [ mode, modifiers, 0x00, k1, k2, k3, k4, k5, k6, 0x00 x 54 ]
+
+    鼠标报文体：
+      [ 0x02, buttons, dx(int8), dy(int8), 0x00, 0x00 x 59 ]
+
+    报文体首字节即类型判别：0x02 = 鼠标，其余 = 键盘模式。
+"""
+
+from __future__ import annotations
+
+import time
+from enum import IntEnum
+from typing import Iterable, Sequence
+
+import hid
+
+__all__ = [
+    "JDKeyError",
+    "DeviceNotFound",
+    "JDKeyDevice",
+    "Mode",
+    "Modifier",
+    "MouseButton",
+    "KEY",
+    "KEYS",
+    "build_keyboard_report",
+    "build_mouse_report",
+]
+
+VID = 0x16C0
+PID = 0x0900
+
+#: 控制通道（接口 1）的 HID 顶层集合标识
+CONTROL_USAGE_PAGE = 0xFFA0
+CONTROL_USAGE = 0x00A2
+
+#: 每次写出的总字节数 = 1 字节 Report ID 占位 + 64 字节报文体
+REPORT_ID = 0x00
+BODY_SIZE = 64
+WRITE_SIZE = 1 + BODY_SIZE
+
+#: 报文体首字节：鼠标类型判别位
+TYPE_MOUSE = 0x02
+
+
+class JDKeyError(RuntimeError):
+    """驱动使用错误。"""
+
+
+class DeviceNotFound(JDKeyError):
+    """找不到（或打不开）自动键鼠设备。"""
+
+
+class Mode(IntEnum):
+    """键盘按键模式 —— 注意这里是「设备实际接收」的值。
+
+    官方 AutoKeyBoard.h 的 MODE_* 宏与设备值存在错位映射，官方 DLL 内部做了转换：
+
+        MODE_NORMAL (0) -> AUTO_100MS (0x03)
+        MODE_FAST   (1) -> AUTO_10MS  (0x04)
+        MODE_HUMAN  (2) -> HUMAN      (0x01)
+        MODE_NAKED  (3) -> MANUAL     (0x05)
+    """
+
+    HUMAN = 0x01  #: 模拟人手按键的先后顺序
+    AUTO_100MS = 0x03  #: 按下 100ms 后自动弹起（官方 MODE_NORMAL）
+    AUTO_10MS = 0x04  #: 按下 10ms 后自动弹起（官方 MODE_FAST）
+    MANUAL = 0x05  #: 不自动弹起，需要显式发一次「空报文」弹起（官方 MODE_NAKED）
+
+
+class Modifier(IntEnum):
+    """键盘修饰键位掩码，可位或组合。"""
+
+    LCTRL = 1 << 0
+    LSHIFT = 1 << 1
+    LALT = 1 << 2
+    LGUI = 1 << 3  #: 左 Windows 键
+    RCTRL = 1 << 4
+    RSHIFT = 1 << 5
+    RALT = 1 << 6
+    RGUI = 1 << 7
+
+
+class MouseButton(IntEnum):
+    """鼠标按键位掩码（状态保持，需要显式松开）。"""
+
+    LEFT = 1 << 0
+    RIGHT = 1 << 1
+    MIDDLE = 1 << 2
+
+
+def _mask(values: int | IntEnum | Iterable[int | IntEnum]) -> int:
+    """把单个枚举值或枚举集合折叠成位掩码。"""
+    if isinstance(values, (int, IntEnum)):
+        return int(values)
+    m = 0
+    for v in values:
+        m |= int(v)
+    return m
+
+
+# --------------------------------------------------------------------------
+# 键码表（USB HID Keyboard Usage ID，与官方 AutoKeyBoard.h 的 KEY_* 宏一致）
+# --------------------------------------------------------------------------
+
+_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+_DIGITS = "1234567890"
+
+KEY: dict[str, int] = {}
+KEY.update({f"KEY_{c}": 4 + i for i, c in enumerate(_LETTERS)})
+KEY.update({f"KEY_{c}": 30 + i for i, c in enumerate(_DIGITS)})
+KEY.update(
+    {
+        "KEY_ENTER": 40,
+        "KEY_ESC": 41,
+        "KEY_BACKSPACE": 42,
+        "KEY_TAB": 43,
+        "KEY_SPACE": 44,
+        "KEY_DASHES": 45,  # - _
+        "KEY_EQUAL": 46,  # = +
+        "KEY_LEFT_BR": 47,  # [ {
+        "KEY_RIGHT_BR": 48,  # ] }
+        "KEY_BACKSLASH": 49,  # \ |
+        # 50：Keyboard Non-US # and ~，官方未定义
+        "KEY_FENHAO": 51,  # ; :
+        "KEY_MAOHAO": 52,  # ' "
+        "KEY_DUNHAO": 53,  # ` ~
+        "KEY_DOUHAO": 54,  # , <
+        "KEY_DIAN": 55,  # . >
+        "KEY_SLASH": 56,  # / ?
+        "KEY_CAPSLK": 57,
+    }
+)
+KEY.update({f"KEY_F{i}": 57 + i for i in range(1, 13)})
+KEY.update(
+    {
+        "KEY_PrtSc": 70,
+        "KEY_ScrLK": 71,
+        "KEY_Pause": 72,
+        "KEY_Insert": 73,
+        "KEY_Home": 74,
+        "KEY_PageUp": 75,
+        "KEY_Delete": 76,
+        "KEY_End": 77,
+        "KEY_PageDown": 78,
+        "KEY_RightArrow": 79,
+        "KEY_LeftArrow": 80,
+        "KEY_DownArrow": 81,
+        "KEY_UpArrow": 82,
+        "KEYPAD_NumLock": 83,
+        "KEYPAD_BACKSLASH": 84,  # /
+        "KEYPAD_XINHAO": 85,  # *
+        "KEYPAD_SUB": 86,  # -
+        "KEYPAD_ADD": 87,  # +
+        "KEYPAD_ENTER": 88,
+        "KEYPAD_1": 89,
+        "KEYPAD_2": 90,
+        "KEYPAD_3": 91,
+        "KEYPAD_4": 92,
+        "KEYPAD_5": 93,
+        "KEYPAD_6": 94,
+        "KEYPAD_7": 95,
+        "KEYPAD_8": 96,
+        "KEYPAD_9": 97,
+        "KEYPAD_0": 98,
+        "KEYPAD_DIAN": 99,  # .
+        "KEY_POWER": 102,
+        "KEY_HELP": 117,
+        "KEY_MUTE": 127,
+        "KEY_VOLUME_UP": 128,
+        "KEY_VOLUME_DOWN": 129,
+    }
+)
+
+#: 「键名 -> Usage ID」的便捷别名（小写名），例如 KEYS["a"], KEYS["enter"], KEYS["f5"]
+#: 小键盘键同时提供两套名字：KEYS["keypad_1"] 与 KEYS["kp_1"]
+KEYS: dict[str, int] = {}
+for _k, _v in KEY.items():
+    if _k.startswith("KEYPAD_"):
+        _name = _k[len("KEYPAD_") :].lower()
+        KEYS[f"keypad_{_name}"] = _v
+        KEYS.setdefault(f"kp_{_name}", _v)
+    else:
+        KEYS[_k[len("KEY_") :].lower()] = _v
+del _k, _v, _name
+
+
+def build_keyboard_report(
+    mode: Mode | int = Mode.AUTO_10MS,
+    modifiers: int | Modifier | Iterable[int | Modifier] = 0,
+    keys: Sequence[int] = (),
+) -> bytes:
+    """构造 64 字节键盘报文体。
+
+    :param mode: 见 :class:`Mode`。
+    :param modifiers: 修饰键位掩码。
+    :param keys: 最多 6 个 Usage ID。
+    """
+    if len(keys) > 6:
+        raise JDKeyError(f"一次最多按 6 个键，实际 {len(keys)} 个")
+    body = bytearray(BODY_SIZE)
+    body[0] = int(mode)
+    body[1] = _mask(modifiers)
+    for i, k in enumerate(keys):
+        body[3 + i] = _usage(k)
+    return bytes(body)
+
+
+def build_mouse_report(
+    buttons: int | MouseButton | Iterable[int | MouseButton] = 0,
+    dx: int = 0,
+    dy: int = 0,
+) -> bytes:
+    """构造 64 字节鼠标报文体。``dx``/``dy`` 会被截断为低 8 位（与硬件一致）。"""
+    body = bytearray(BODY_SIZE)
+    body[0] = TYPE_MOUSE
+    body[1] = _mask(buttons)
+    body[2] = dx & 0xFF
+    body[3] = dy & 0xFF
+    return bytes(body)
+
+
+def _usage(key: int | str) -> int:
+    """把键名或键码解析成 Usage ID。"""
+    if isinstance(key, str):
+        name = key.lower()
+        if name not in KEYS:
+            raise JDKeyError(f"未知键名 {key!r}")
+        return KEYS[name]
+    key = int(key)
+    if not 0 <= key <= 0xFF:
+        raise JDKeyError(f"键码超出范围: {key}")
+    return key
+
+
+class JDKeyDevice:
+    """JDKEY 自动键鼠设备。
+
+    典型用法::
+
+        with JDKeyDevice() as km:
+            km.press("a", modifiers=Modifier.LSHIFT)   # Shift+A
+            km.move(30, 0)
+            km.click(MouseButton.LEFT)
+
+    设备对所有调用方都是单例资源：同一时刻只应有一个实例持有它。
+    """
+
+    def __init__(self, path: bytes | None = None, *, open_timeout: float = 0.0) -> None:
+        """打开设备。
+
+        :param path: 指定 HID 接口路径；默认自动挑选控制通道（接口 1）。
+        :param open_timeout: 秒；>0 时在找不到设备的情况下轮询等待。
+        """
+        self._dev: hid.device | None = None
+        self._path = path
+        self._open(open_timeout)
+
+    # ------------------------------------------------------------------ 打开
+
+    @staticmethod
+    def enumerate() -> list[dict]:
+        """列出设备的所有 HID 接口。"""
+        return list(hid.enumerate(VID, PID))
+
+    @classmethod
+    def _pick_path(cls) -> bytes:
+        """挑出控制通道：优先接口 1（供应商自定义集合，64 字节输出报文）。"""
+        ifaces = cls.enumerate()
+        if not ifaces:
+            raise DeviceNotFound(
+                f"未找到设备 VID=0x{VID:04X} PID=0x{PID:04X}；请确认 USB 已插好"
+            )
+        for d in ifaces:
+            if (
+                d.get("usage_page") == CONTROL_USAGE_PAGE
+                and d.get("usage") == CONTROL_USAGE
+            ):
+                return d["path"]
+        # 兜底：接口号 1，或第一个
+        for d in ifaces:
+            if d.get("interface_number") == 1:
+                return d["path"]
+        return ifaces[0]["path"]
+
+    def _open(self, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        last_err: Exception | None = None
+        while True:
+            path = self._path or self._pick_path()
+            dev = hid.device()
+            try:
+                dev.open_path(path)
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                if time.monotonic() >= deadline:
+                    raise DeviceNotFound(f"打开 HID 接口失败: {exc}") from exc
+                time.sleep(0.2)
+                continue
+            self._dev, self._path = dev, path
+            return
+
+    def close(self) -> None:
+        if self._dev is not None:
+            try:
+                self._dev.close()
+            finally:
+                self._dev = None
+
+    def __enter__(self) -> "JDKeyDevice":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    @property
+    def is_open(self) -> bool:
+        return self._dev is not None
+
+    @property
+    def path(self) -> bytes | None:
+        """当前使用的 HID 接口路径。"""
+        return self._path
+
+    # ------------------------------------------------------------------ 收发
+
+    def _write_body(self, body: bytes) -> None:
+        """写入 64 字节报文体（自动补 Report ID 占位）。"""
+        if self._dev is None:
+            raise JDKeyError("设备未打开")
+        if len(body) != BODY_SIZE:
+            raise JDKeyError(f"报文体必须是 {BODY_SIZE} 字节，实际 {len(body)}")
+        written = self._dev.write(bytes([REPORT_ID]) + body)
+        if written != WRITE_SIZE:
+            raise JDKeyError(f"写入失败：期望 {WRITE_SIZE} 字节，实际 {written}")
+
+    # ------------------------------------------------------------------ 键盘
+
+    def keyboard(
+        self,
+        mode: Mode | int = Mode.AUTO_10MS,
+        modifiers: int | Modifier | Iterable[int | Modifier] = 0,
+        keys: Sequence[int | str] = (),
+    ) -> None:
+        """发送一次键盘报文。
+
+        :param mode: 见 :class:`Mode`。
+        :param modifiers: 修饰键位掩码，可以是 :class:`Modifier` 或其集合。
+        :param keys: 最多 6 个键，取 Usage ID 或 :data:`KEYS` 里的名字。
+        """
+        self._write_body(
+            build_keyboard_report(mode, modifiers, [_usage(k) for k in keys])
+        )
+
+    def key_down(
+        self,
+        key: int | str,
+        modifiers: int | Modifier | Iterable[int | Modifier] = 0,
+    ) -> None:
+        """按下并**保持**（MODE_MANUAL），需自行调用 :meth:`key_up`。"""
+        self.keyboard(Mode.MANUAL, modifiers, [key])
+
+    def key_up(self) -> None:
+        """全部弹起（发一次全 0 键盘报文）。"""
+        self.keyboard(Mode.MANUAL, 0, [])
+
+    def press(
+        self,
+        key: int | str,
+        modifiers: int | Modifier | Iterable[int | Modifier] = 0,
+        *,
+        mode: Mode | int = Mode.AUTO_10MS,
+        hold: float | None = None,
+    ) -> None:
+        """按一次键并弹起。
+
+        :param hold: 仅 ``mode=Mode.MANUAL`` 时有意义；保持的秒数。
+        """
+        if hold is None:
+            self.keyboard(mode, modifiers, [key])
+        else:
+            self.key_down(key, modifiers)
+            time.sleep(hold)
+            self.key_up()
+
+    def hotkey(
+        self,
+        *keys: int | str,
+        modifiers: int | Modifier | Iterable[int | Modifier] = 0,
+        mode: Mode | int = Mode.AUTO_10MS,
+    ) -> None:
+        """同按多个键（最多 6 个），例如 ``hotkey("KEY_LCTRL", "KEY_LSHIFT", "KEY_ESC")``。"""
+        self.keyboard(mode, modifiers, list(keys))
+
+    def type_text(self, text: str, *, interval: float = 0.03) -> None:
+        """以自动弹起模式输入一段可见 ASCII 文本。
+
+        非 ASCII 字符会被跳过（HID 键盘无法直接输入，需配合剪贴板）。
+        """
+        shift = int(Modifier.LSHIFT)
+        for ch in text:
+            key, mods = _char_to_key(ch)
+            if key is None:
+                continue
+            self.keyboard(Mode.AUTO_10MS, mods, [key])
+            time.sleep(interval)
+
+    # ------------------------------------------------------------------ 鼠标
+
+    def mouse(self, buttons: int | MouseButton | Iterable[int | MouseButton] = 0,
+              dx: int = 0, dy: int = 0) -> None:
+        """发送一次鼠标报文。
+
+        .. warning::
+           设备只接受 **int8** 位移，``dx``/``dy`` 会被截断到低 8 位再当有符号数解释，
+           所以 ``+128`` 会变成 ``-128``。大位移请用 :meth:`move`。
+
+        .. warning::
+           ``buttons`` 是**状态**而非事件：按下后不再次发送就不会弹起。
+        """
+        self._write_body(build_mouse_report(buttons, dx, dy))
+
+    def move(self, dx: int, dy: int, *, step_delay: float = 0.0) -> None:
+        """相对移动鼠标，自动把超出 ±127 的位移拆成多步。"""
+        for sx, sy in _split_move(dx, dy):
+            self.mouse(0, sx, sy)
+            if step_delay:
+                time.sleep(step_delay)
+
+    def move_to_start(self, *, steps: int = 1) -> None:
+        """把指针尽量推到屏幕左上角（用于相对定位前的归零）。"""
+        for _ in range(steps):
+            self.move(-127, -127)
+
+    def click(
+        self,
+        button: MouseButton = MouseButton.LEFT,
+        *,
+        hold: float = 0.05,
+    ) -> None:
+        """按下并松开一个鼠标键。"""
+        self.mouse(button)
+        time.sleep(hold)
+        self.mouse(0)
+
+    def button_down(self, button: MouseButton = MouseButton.LEFT) -> None:
+        """按下鼠标键并保持。"""
+        self.mouse(button)
+
+    def button_up(self) -> None:
+        """松开所有鼠标键。"""
+        self.mouse(0)
+
+    # ------------------------------------------------------------------ 工具
+
+
+def _split_move(dx: int, dy: int) -> list[tuple[int, int]]:
+    """把任意位移拆成若干 (±127 以内) 的步进。"""
+    steps = max(1, (abs(dx) + 126) // 127, (abs(dy) + 126) // 127)
+    out: list[tuple[int, int]] = []
+    rem_x, rem_y = dx, dy
+    for i in range(steps):
+        n = steps - i
+        sx, sy = rem_x // n, rem_y // n
+        out.append((sx, sy))
+        rem_x -= sx
+        rem_y -= sy
+    return out
+
+
+_SHIFT_CHARS = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
+    "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+    "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\",
+    ":": ";", '"': "'", "~": "`", "<": ",", ">": ".", "?": "/",
+}
+#: 无需 Shift 的可见字符 -> KEYS 中的键名
+_UNSHIFTED = {**{c: c for c in "abcdefghijklmnopqrstuvwxyz1234567890"}}
+_UNSHIFTED.update(
+    {
+        " ": "space",
+        "-": "dashes",
+        "=": "equal",
+        "[": "left_br",
+        "]": "right_br",
+        "\\": "backslash",
+        ";": "fenhao",
+        "'": "maohao",
+        "`": "dunhao",
+        ",": "douhao",
+        ".": "dian",
+        "/": "slash",
+    }
+)
+
+
+def _char_to_key(ch: str) -> tuple[int | None, int]:
+    """把单个字符映射为 (Usage ID, 修饰键掩码)。"""
+    if ch in _UNSHIFTED:
+        name = _UNSHIFTED[ch]
+        return KEYS[name], 0
+    if ch in _SHIFT_CHARS:
+        base = _SHIFT_CHARS[ch]
+        return KEYS[_UNSHIFTED[base]], int(Modifier.LSHIFT)
+    if ch.isupper():
+        return KEYS[ch.lower()], int(Modifier.LSHIFT)
+    return None, 0

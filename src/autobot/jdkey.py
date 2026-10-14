@@ -505,7 +505,7 @@ class JDKeyDevice:
         tolerance: int = 2,
         max_steps: int = 60,
         settle: float = 0.005,
-        max_step: int = 30,
+        max_step: int = 80,
         initial_gain: float = 0.6,
     ) -> int:
         """**闭环**把光标移到屏幕坐标 ``(x, y)``，返回实际用掉的步数。
@@ -517,15 +517,17 @@ class JDKeyDevice:
 
         - **等位置落定**：报文生效是异步的，直接读会读到滞后值，
           所以每次判断前都先确认位移生效、再确认稳定（见 :meth:`_await_settled`）。
-        - **单步幅度压小**（``max_step``）：位移越大放大越明显，
-          小步长的响应更接近线性、更可预测。
+        - **单步幅度**（``max_step``）：位移越大放大越明显（非线性），
+          所以不能一味求大；但太小又要走很多步。
+          实测 ``max_step=80`` 在加速开/关两种系统设置下都稳定在 ~88ms，
+          比 30 快约 40%（见 ``scripts/test_move_to_params.py``）。
         - **自适应阻尼**：一旦发现某步没让距离变小（过冲了），
           就把 ``gain`` 减半，逐步逼近而不再振荡。
 
         :param tolerance: 允许的最终误差（像素）。
         :param max_steps: 最大迭代次数；到上限仍未收敛就返回该值。
         :param settle: 判断落定时的轮询间隔（秒）。
-        :param max_step: 单次报文的位移上限（≤127）。
+        :param max_step: 单次报文的位移上限（≤127）。默认 80，实测较优。
         :param initial_gain: 初始阻尼系数（0~1）。
         """
         if not _cursor.is_supported():

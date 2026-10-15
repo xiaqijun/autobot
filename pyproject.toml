@@ -5,7 +5,11 @@ description = "JDKEY 自动键盘鼠标（AutoKeyBoard）驱动与命令行工�
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "dxcam>=0.3.0",
     "hidapi>=0.15.0",
+    "mss>=10.2.0",
+    "opencv-python-headless>=5.0.0.93",
+    "pillow>=12.3.0",
     "uiautomation>=2.0.29",
 ]
 

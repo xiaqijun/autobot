@@ -556,10 +556,21 @@ def page_entries(
     rows: list[ScanRow],
     *,
     attempts: int = 3,
+    include_last: bool = True,
     profile: HumanProfile | None = None,
     rng: random.Random | None = None,
 ) -> list[Anomaly] | None:
-    """问出**当前这一屏**是哪几条：单击第 0 行 + ``Shift``+单击最后一行 + 复制。
+    """问出**当前这一屏**是哪几条 + 复制。
+
+    :param include_last: 要不要连**最下面那一行**也读进来。
+
+        末行**不能用 Shift 点**（实测 Shift 点第 0~5 行都正常，一点末行就
+        只选中锚点那一行），所以要多按一下 ``Ctrl``+单击把它补进来 ——
+        每页就多一次点击。
+
+        而每页的最后一行**本来就会被下一页的重叠覆盖**，所以逐页读的时候
+        可以关掉它（每页 3 下变 2 下，鼠标在列表里少跑三分之一）；
+        只有**最后一页**的末行需要单独补一次。
 
     实测返回的条数**正好等于可见行数**（14 行 -> 14 条），且是连续的 ——
     所以它就是这一页的精确内容，页偏移 = 第一条在完整名单里的下标。
@@ -574,13 +585,13 @@ def page_entries(
             # ⚠️ **最下面那一行不能用 Shift 点。**
             # 实测（7 行可见）：Shift 点第 0~5 行都正常，一点第 6 行就只选中锚点那一行。
             #    第2行+Shift第5行 -> 4 条 ✅
-            #    第0行+Shift第5行 -> 6 条 ✅
             #    第0行+Shift第6行 -> 1 条 ❌（末行）
-            #    第1行+Shift第6行 -> 1 条 ❌（末行）
             # 而**普通单击**末行是好的（逐行核对过），Ctrl+单击也是好的。
-            # 所以末行改用 Ctrl+单击单独加进来。
+            # 所以末行要用 Ctrl+单击单独补 —— 但那要多一次点击，
+            # 而末行本来就会被下一页的重叠覆盖，所以默认只在需要时才补。
             shift_click_row(client, km, rows[-2], profile=profile, rng=rng)
-            ctrl_click_row(client, km, rows[-1], profile=profile, rng=rng)
+            if include_last:
+                ctrl_click_row(client, km, rows[-1], profile=profile, rng=rng)
         got = copy_selection(km, attempts=2, profile=profile, rng=rng)
         if got:
             return got

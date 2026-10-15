@@ -14,6 +14,12 @@ dependencies = [
     "numpy>=2.5.0",
     # 感知层备用：DXGI 基准对照，主路径不用
     "dxcam>=0.3.0",
+    "winrt-runtime>=3.2.1",
+    "winrt-windows-media-ocr>=3.2.1",
+    "winrt-windows-graphics-imaging>=3.2.1",
+    "winrt-windows-globalization>=3.2.1",
+    "winrt-windows-storage-streams>=3.2.1",
+    "winrt-windows-foundation>=3.2.1",
 ]
 
 [project.scripts]

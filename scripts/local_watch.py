@@ -60,13 +60,13 @@ from autobot.window import find_eve_clients, input_focus, restore_window  # noqa
 
 
 def enemies_in_local(client, region=fc.LOCAL_REGION) -> list[tuple[int, int, float]]:
-    """本地名单里"红色底纹的行"。``[]`` = 没有红名。
+    """本地名单里"红名"的行（判据见 fc.enemy_rows：红的是**名字前面的图标**）。``[]`` = 没有红名。
 
     返回 ``[(y1, y2, 最宽占比), ...]`` —— 每一段是一条（或几条挨着的）红名行。
     """
     img = grab_frame(client).image
     tint, (x1, y1, x2, y2) = fc.tint_of(img, region, "red")
-    return fc.blue_rows(tint, y1, x2 - x1)
+    return fc.enemy_rows(tint, y1)
 
 
 def alarm(text: str) -> None:
@@ -126,7 +126,7 @@ def main() -> int:
                 total = sum(b - a + 1 for a, b, _ in rows)
                 alarm(f"本地出现红名！{len(rows)} 条红色底纹的行（共 {total} 条扫描线）")
                 for a, b, f in rows:
-                    print(f"    y {a}~{b}   最宽占比 {f:.0%}")
+                    print(f"    y {a}~{b}   {f:.0f} 个红像素")
                 if not args.no_recall:
                     print()
                     print("  收无人机…")

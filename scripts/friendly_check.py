@@ -61,7 +61,21 @@ DEFAULT_REGION = (1400, 235, 1910, 700)
 """
 
 MIN_ROW_FRAC = 0.45
-"""一条扫描线上，偏蓝像素占比超过它就认为**这一行是友军底纹**。"""
+"""一条扫描线上，偏蓝像素占比超过它就认为**这一行是友军底纹**（总览用）。"""
+
+MIN_ENEMY_PIXELS = 20
+"""本地名单里，一条横带上至少这么多**红像素**才算一个红名。
+   **本地名单和总览的判据不一样 —— 这一点是实测撞出来的。**
+
+   * 总览里的友军是**整行蓝色底纹**（占比 93%）-> 用"整行占比"
+   * 本地里的红名是**字是红的**，底纹还是深灰 -> 占比只有 6~7%，
+     用"整行占比"**永远认不出来**（实测：有红名时最高一条线才 7.0%）
+
+   所以本地要用"**这一带上红像素够多**"。实测两组数据把阈值分得很开：
+
+       有红名：337 个红像素集中在 y 436~447（约 12 条线，每线约 28 个）
+       没红名：全区只有 44 个，散在各处，单线最多 8 个
+"""
 
 MIN_ROW_LINES = 4
 """连续这么多条扫描线都偏蓝，才算**一条友军行**。
@@ -138,6 +152,58 @@ def blue_rows(tint, offset_y: int, region_w: int, *, gap: int = 2):
     return [r for r in out if r[1] - r[0] + 1 >= MIN_ROW_LINES]
 
 
+def enemy_rows(tint, offset_y: int, *, gap: int = 3,
+               minimum: int = MIN_ENEMY_PIXELS) -> list[tuple[int, int, int]]:
+    """本地名单里"红名"的行 —— 返回 ``[(y1, y2, 红像素数), ...]``。
+
+    .. important::
+       **判据和总览那边不一样，而且差别是实测撞出来的。**
+
+       用户："是前面图标是红色的" —— 红的是**名字前面那个小图标**，
+       不是字、也不是整行底纹。所以：
+
+         总览友军 = 整行蓝色底纹   -> 用"整行占比 >= 45%"
+         本地红名 = 一个红色小图标 -> 用"**这一带上红像素够多**"
+
+       实测两组数据分得很开：
+
+           有红名：337 个红像素集中在 y 436~447（约 12 条线、每线约 28 个）
+                   —— 就是那个约 20x16 的图标
+           没红名：全区只有 44 个，散在各处，单线最多 8 个
+
+       一开始拿总览那套"整行占比"来验本地，有红名时最高一条线才 **7.0%**
+       （阈值 45%），**永远认不出来**。判据搞错了，不是阈值调调就行。
+    """
+    counts = tint.sum(axis=1)
+    ys = [i for i, c in enumerate(counts) if c > 0]
+    if not ys:
+        return []
+    out: list[tuple[int, int, int]] = []
+    start = prev = ys[0]
+    for y in ys[1:]:
+        if y - prev > gap:
+            n = int(counts[start:prev + 1].sum())
+            if n >= minimum:
+                out.append((offset_y + start, offset_y + prev, n))
+            start = y
+        prev = y
+    n = int(counts[start:prev + 1].sum())
+    if n >= minimum:
+        out.append((offset_y + start, offset_y + prev, n))
+    return out
+
+
+def _fmt(f: float) -> str:
+    """两个判据返回的第三个数含义不同，格式化也要分开。
+
+    * 友军（blue_rows）返回的是**占比** 0~1
+    * 敌人（enemy_rows）返回的是**像素数** >= 20
+
+    一开始统一按占比打印，敌人那边就打出了 `13300%` 这种鬼东西。
+    """
+    return f"占比 {f:.0%}" if f <= 1 else f"{f:.0f} 像素"
+
+
 def has_friendly(client, region=DEFAULT_REGION):
     """抓一帧看总览里有没有**蓝色底纹的整行**。返回 ``([行...], 帧)``。"""
     img = grab_frame(client).image
@@ -186,7 +252,7 @@ def main() -> int:
         img = grab_frame(client).image
 
     tint, (x1, y1, x2, y2) = tint_of(img, args.region, kind)
-    rows = blue_rows(tint, y1, x2 - x1)
+    rows = enemy_rows(tint, y1) if args.enemy else blue_rows(tint, y1, x2 - x1)
     frac = tint.mean(axis=1) if tint.size else np.zeros(0)
 
     print(f"区域 ({x1},{y1})-({x2},{y2})  {x2 - x1}x{y2 - y1}")
@@ -213,7 +279,7 @@ def main() -> int:
         if rows:
             print(f"  → 判定：有{what} ✅（{len(rows)} 条偏色底纹的行）")
             for a, b, f in rows:
-                print(f"      y {a}~{b}（{b - a + 1} 条线，最宽占比 {f:.0%}）")
+                print(f"      y {a}~{b}（{b - a + 1} 条线，最宽占比 {_fmt(f)}）")
             return 0
         print(f"  → 判定：没有{what}")
         return 2
@@ -221,7 +287,7 @@ def main() -> int:
     if rows:
         print(f"  → 有{what} ✅（{len(rows)} 条偏色底纹的行）")
         for a, b, f in rows:
-            print(f"      y {a}~{b}（{b - a + 1} 条线，最宽占比 {f:.0%}）")
+            print(f"      y {a}~{b}（{b - a + 1} 条线，最宽占比 {_fmt(f)}）")
         return 0
     print(f"  → 没有{what}")
     return 2

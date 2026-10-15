@@ -88,6 +88,10 @@ def main() -> int:
                     help=f"本地名单区域 x1,y1,x2,y2（默认 {fc.LOCAL_REGION}）")
     ap.add_argument("--no-recall", action="store_true",
                     help="只报警，**不动游戏**（不收无人机）")
+    ap.add_argument("--no-escape", action="store_true",
+                    help="不收无人机之后**不跃迁**（只报警 + 收无人机）")
+    ap.add_argument("--escape-region", type=fc.parse_region, default=fc.DEFAULT_REGION,
+                    help=f"跃迁目标所在的总览区域（默认 {fc.DEFAULT_REGION}）")
     ap.add_argument("--once", action="store_true", help="只看一次就退出")
     args = ap.parse_args()
 
@@ -131,8 +135,18 @@ def main() -> int:
                     rc = run_script(drones, ["--recall", "--yes"])
                     print("  ✅ 收无人机指令已发" if rc == 0
                           else "  ⚠️ 收无人机没成 —— 手动看一眼")
+                if not args.no_escape:
+                    print()
+                    print("  跃迁到总览里蓝色的那一条（安全建筑）…")
+                    import warp_safe       # 延迟导入
+                    from rat import run_script
+                    rc = run_script(warp_safe, ["--region", ",".join(map(str, args.escape_region)),
+                                                "--yes"])
+                    print("  ✅ 跃迁指令已发" if rc == 0
+                          else "  ⚠️ 没跳成 —— **手动跳**")
                 print()
-                print("  ⚠️ **跃迁那一步还没接** —— 自己判断要不要走")
+                if args.no_escape:
+                    print("  ⚠️ --no-escape：没跳走，自己判断")
                 armed = False
             else:
                 print(f"  （红名还在：{len(rows)} 条）")

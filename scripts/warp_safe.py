@@ -1,0 +1,123 @@
+"""跃迁到总览里**蓝色的那一条** —— 发现红名后的"跑路"动作。
+
+    uv run python scripts/warp_safe.py             # 演练：只说要点哪一行
+    uv run python scripts/warp_safe.py --yes       # 真跳
+
+用户："跃迁页中蓝色的条" —— 要跳去的安全建筑，在总览（跃迁页）里显示为
+**蓝色底纹的一条**。
+
+为什么这个设计很省事
+--------------------
+"蓝色底纹的行"这个检测在 :mod:`friendly_check` 里已经**实测跑通**（正负样本
+都验过），而且它**顺便给出 y 坐标** —— 于是可以直接右键那一行，
+**完全不需要认字、不需要认行号、也不需要新的标定**。
+
+如果总览里蓝色的条有好几条，取**最上面那条**（距离排序下最近的那个）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import time
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
+sys.path.insert(0, str(_HERE.parent / "src"))
+
+import friendly_check as fc  # noqa: E402
+
+from autobot.actions import grab_frame, warp_to_row  # noqa: E402
+from autobot.human import human_pause  # noqa: E402
+from autobot.jdkey import JDKeyDevice  # noqa: E402
+from autobot.scanner import ScanRow  # noqa: E402
+from autobot.ui import WindowFinder  # noqa: E402
+from autobot.vision import Matcher  # noqa: E402
+from autobot.window import find_eve_clients, input_focus, restore_window  # noqa: E402
+
+PROFILE_DIR = _HERE.parent / "ui_profiles"
+
+ROW_H = 22
+"""总览行高（像素），只用来造一个够高的行框给 right_click_row 用。"""
+
+
+def blue_rows_now(client, region=fc.DEFAULT_REGION):
+    """抓一帧，返回总览里蓝色底纹的行 ``[(y1, y2, 占比), ...]``（从上到下）。"""
+    img = grab_frame(client).image
+    tint, (x1, y1, x2, y2) = fc.tint_of(img, region, "blue")
+    rows = fc.blue_rows(tint, y1, x2 - x1)
+    return rows, (x1, y1, x2, y2)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="跃迁到总览里蓝色的那一条（跑路用）")
+    ap.add_argument("--region", type=fc.parse_region, default=fc.DEFAULT_REGION,
+                    help=f"总览区域 x1,y1,x2,y2（默认 {fc.DEFAULT_REGION}）")
+    ap.add_argument("--which", type=int, default=1,
+                    help="蓝色的条有好几条时，跳第几条（从上往下数，默认 1 = 最上面那条）")
+    ap.add_argument("--yes", action="store_true", help="真跳（不加就是演练）")
+    args = ap.parse_args()
+
+    clients = find_eve_clients()
+    if not clients:
+        print("没找到 EVE 客户端")
+        return 1
+    client = clients[0]
+    if not client.capturable:
+        print("客户端最小化了 —— 自动还原…")
+        restore_window(client.hwnd, activate=True)
+        time.sleep(1.2)
+        client = find_eve_clients()[0]
+        if not client.capturable:
+            print("  ❌ 还原后还是抓不到画面")
+            return 1
+
+    km = JDKeyDevice()
+    rng = random.Random()
+
+    with input_focus(client.hwnd):
+        time.sleep(0.5)
+        rows, (x1, y1, x2, y2) = blue_rows_now(client, args.region)
+
+    print(f"总览区域 ({x1},{y1})-({x2},{y2})")
+    if not rows:
+        print("  ❌ 没有蓝色底纹的行 —— 总览上没看到要跳的目标")
+        print("     （「跃迁」页选对了吗？蓝色的条要真的在列表里）")
+        return 1
+
+    print(f"  找到 {len(rows)} 条蓝色底纹的行：")
+    for n, (a, b, f) in enumerate(rows, 1):
+        mark = "  ← 跳这条" if n == args.which else ""
+        print(f"    {n}. y {a}~{b}   最宽占比 {f:.0%}{mark}")
+
+    if args.which < 1 or args.which > len(rows):
+        print(f"  ❌ --which {args.which} 超了（只有 {len(rows)} 条）")
+        return 1
+
+    a, b, _ = rows[args.which - 1]
+    mid = (a + b) // 2
+    row = ScanRow(index=args.which - 1, top=mid - ROW_H // 2, bottom=mid + ROW_H // 2,
+                  x1=x1 + 20, x2=x2 - 20)
+
+    if not args.yes:
+        print()
+        print(f"  演练：会对 y={mid} 那一行右键 -> 跃迁到 0 m 内")
+        print("  确认无误后加 --yes 真跳。")
+        return 0
+
+    print()
+    print(f"  右键 y={mid} 那一行 -> 跃迁到 0 m 内…")
+    matcher = Matcher(str(PROFILE_DIR), scales=(1.0,))
+    with input_focus(client.hwnd):
+        human_pause(rng, (0.2, 0.4))
+        if not warp_to_row(client, km, matcher, row):
+            print("  ❌ 没点到「跃迁至 0 m 内」—— 手动看一眼")
+            return 1
+    print("  ✅ 跃迁指令已发")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

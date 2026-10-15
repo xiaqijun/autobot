@@ -66,6 +66,15 @@ DEFAULT_FIRST_ROW_HINT = 60
 
 _ICON_MIN_HEIGHT = 8
 _LINE_THRESHOLD = 0.6
+_GREEN_LEAD = 40
+"""行分隔线在**颜色**上的特征：绿通道明显高于红蓝。
+
+实测那条线是纯绿 ``(B,G,R) = (1,115,1)``，绿色占比 0.78，
+而行体（含选中高亮）是蓝紫色 ``(39,59,94)``。**所以按颜色认比按亮度认稳**
+—— 选中时整行变亮，亮度信息全糊在一起，但绿线依然是绿的。
+"""
+_GREEN_MARGIN = 40
+
 _ICON_CONTENT_THRESHOLD = 0.05
 _ICON_CONTRAST = 25
 _PITCH_TOLERANCE = 0.2
@@ -270,6 +279,49 @@ def _rows_from_separators(
     ]
 
 
+def _green_line_tops(crop: np.ndarray) -> list[int]:
+    """找**行分隔线**：左侧那条绿线。返回每条线的起始 y（窗口内坐标）。"""
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    green = (g - np.maximum(b, r)) > _GREEN_MARGIN
+    lead = green[:, :min(_GREEN_LEAD, crop.shape[1])].mean(axis=1)
+    hit = [y for y in range(crop.shape[0]) if lead[y] > 0.5]
+    return [a for a, _ in _group_runs(hit)]
+
+
+def _rows_from_green(
+    crop: np.ndarray, window: UiWindow, *, tolerance_ratio: float = 0.25
+) -> list[ScanRow]:
+    """按**绿色行分隔线**切行。认不出规律就返回空列表。
+
+    这条线是绿色的（实测 ``(1,115,1)``），而行体哪怕是选中高亮也只是蓝紫色 ——
+    所以**选中状态下照样认得出来**。而按亮度认的那套会被高亮糊住
+    （实测 14 行的列表只切出 1 行）。
+
+    绿线的位置是每行的**上边界**，所以 ``[线 i, 线 i+1)`` 就是第 i 行；
+    最后一条线下面还有一个行（它没有下边界），窗口里放得下就补上。
+    """
+    tops = _green_line_tops(crop)
+    if len(tops) < 3:
+        return []
+    gaps = [tops[i] - tops[i - 1] for i in range(1, len(tops))]
+    pitch = int(np.median(gaps))
+    if pitch < 8 or pitch > 120:
+        return []
+    limit = max(2.0, pitch * tolerance_ratio)
+    if any(abs(gap - pitch) > limit for gap in gaps):
+        return []                      # 间距不规律 —— 大概是别的东西
+    spans = [(tops[i], tops[i + 1]) for i in range(len(tops) - 1)]
+    if tops[-1] + pitch <= crop.shape[0]:
+        spans.append((tops[-1], tops[-1] + pitch))
+    return [
+        ScanRow(index=i, top=window.y + top, bottom=window.y + bottom,
+                x1=window.x + 2, x2=window.right - 2)
+        for i, (top, bottom) in enumerate(spans)
+    ]
+
+
 def find_scan_rows(
     frame: FrameView | np.ndarray,
     window: UiWindow,
@@ -295,7 +347,14 @@ def find_scan_rows(
     left, right = icon_strip
     strip = crop[:, max(0, left):min(crop.shape[1], right)]
 
-    # 先按**行分隔线**切（稳，见 :func:`_separator_bands`），认不出再退回图标块
+    # 认行的顺序（从最稳到最不稳）：
+    #   ① **绿色行分隔线** —— 颜色特征，选中高亮糊不掉它
+    #   ② 亮度上的行分隔线 —— 没选中时很好用，选中就糊了
+    #   ③ 图标块 —— 最老的办法，表头/面板边缘容易跟图标粘成一块
+    by_color = _rows_from_green(crop, window, tolerance_ratio=pitch_tolerance)
+    if by_color:
+        return by_color
+
     by_line = _rows_from_separators(
         strip, window, start_hint=start_hint, pitch_tolerance=pitch_tolerance
     )

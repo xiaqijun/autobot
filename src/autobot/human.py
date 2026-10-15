@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .jdkey import JDKeyDevice, Mode, Modifier, MouseButton
@@ -36,6 +37,8 @@ __all__ = [
     "human_move_to",
     "human_click",
     "human_pause",
+    "human_key",
+    "human_scroll",
     "human_type",
 ]
 
@@ -259,6 +262,85 @@ def human_pause(
     """动作之间的随机停顿。"""
     rng = rng or random.Random()
     time.sleep(rng.uniform(*span))
+
+
+def human_scroll(
+    km: JDKeyDevice,
+    notches: int,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+) -> None:
+    """拟人地滚轮滚 ``notches`` 格（**正 = 向上，负 = 向下**）。
+
+    真人是"拨一下、停一停、再拨一下"，不是一口气滚 14 格::
+
+        km.scroll(-14)                      # ❌ 游戏里一秒钟滚 14 格，一眼机器
+        human_scroll(km, -14)               # ✅ 拆成 1~3 格的小段，段间随机停顿
+
+    总量照给（段落是固定的），只是**拆开 + 加停顿**，所以滚动到的位置不变。
+    """
+    if notches == 0:
+        return
+    p = profile or _DEFAULT
+    rng = rng or random.Random()
+    sign = 1 if notches > 0 else -1
+    remaining = abs(int(notches))
+    time.sleep(rng.uniform(*p.reaction))
+    while remaining:
+        chunk = min(remaining, rng.choice((1, 1, 2, 2, 3)))
+        km.scroll(sign * chunk)
+        remaining -= chunk
+        if remaining:
+            time.sleep(rng.uniform(0.07, 0.24) / max(0.05, p.speed))
+
+
+def human_key(
+    km: JDKeyDevice,
+    key: int | str,
+    modifiers: int | Modifier | Iterable[int | Modifier] = 0,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+) -> None:
+    """拟人地按一次组合键（例如 ``Ctrl`` + ``C``）。
+
+    和 :meth:`jdkey.JDKeyDevice.hotkey` 的区别::
+
+        km.hotkey("c", modifiers=LCTRL)     # ❌ AUTO_10MS：10ms 内按下弹起，
+                                            #    而且修饰键和主键**同时**松开
+        human_key(km, "c", LCTRL)           # ✅ 按住时长随机，修饰键**包住**主键
+
+    真人打字时修饰键总是"包住"主键的：修饰键先按下 -> 主键按下 -> 主键弹起 ->
+    修饰键**稍晚**松开。固定 10ms 那种时序一眼就是机器。
+    """
+    from .jdkey import KEYS
+
+    p = profile or _DEFAULT
+    rng = rng or random.Random()
+    if isinstance(key, str):
+        name = key.lower()
+        if name not in KEYS:
+            raise ValueError(f"未知键名 {key!r}")
+        usage = KEYS[name]
+    else:
+        usage = int(key)
+
+    mask = 0
+    if isinstance(modifiers, (Modifier, int)):
+        mask = int(modifiers)
+    else:
+        for m in modifiers:
+            mask |= int(m)
+
+    hold = rng.uniform(*p.key_hold)
+    time.sleep(rng.uniform(*p.reaction))
+    km.keyboard(Mode.MANUAL, mask, [usage])
+    time.sleep(hold)
+    if mask:
+        km.keyboard(Mode.MANUAL, mask, [])          # 主键先弹，修饰键还按着
+        time.sleep(hold * rng.uniform(0.35, 0.75))
+    km.keyboard(Mode.MANUAL, 0, [])                 # 最后才松修饰键
 
 
 # --------------------------------------------------------------------------

@@ -27,10 +27,12 @@ Ctrl+单击怎么实现
 
 from __future__ import annotations
 
+import random
 import time
 
 import numpy as np
 
+from .human import HumanProfile, human_click, human_move_to, human_scroll
 from .jdkey import JDKeyDevice, Modifier, MouseButton
 from .scanner import ScanRow, find_scan_rows, read_scrollbar
 from .screengrab import WindowGrabber
@@ -74,28 +76,26 @@ def ctrl_click_rows(
     km: JDKeyDevice,
     rows: list[ScanRow],
     *,
-    settle: float = 0.14,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> None:
-    """**Ctrl+单击**多选若干行。
+    """**Ctrl+单击**多选若干行（可点出**任意组合**，不限于一段）。
 
-    依次把鼠标移到每一行的中心点并点左键 —— 全程按住 Ctrl，
-    所以是"加到选区"而不是"替换选区"。
+    .. important::
+       必须是"**先移动 -> 再按 Ctrl -> 最后点击**"（见 :func:`roster.ctrl_click_row`）。
+
+       **本函数原来是错的**：它按住 Ctrl 不放、然后逐行移动再点 ——
+       而"按住修饰键时的鼠标移动"会让这次点击**退化成普通单击**，
+       所以它实际只会选中**最后一行**。
 
     .. note::
        调用方需先确保窗口是**最顶层**的，否则点击送不到游戏。
     """
-    if not rows:
-        return
-    km.modifier_down(Modifier.LCTRL)
-    try:
-        for row in rows:
-            fx, fy = row.center
-            km.move_to(*client.to_screen(fx, fy))
-            time.sleep(0.08)
-            km.click()
-            time.sleep(settle)
-    finally:
-        km.modifier_up()
+    from .roster import ctrl_click_row
+
+    rng = rng or random.Random()
+    for row in rows:
+        ctrl_click_row(client, km, row, profile=profile, rng=rng)
 
 
 def right_click_row(
@@ -103,16 +103,25 @@ def right_click_row(
     km: JDKeyDevice,
     row: ScanRow,
     *,
-    settle: float = 0.9,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> None:
-    """右键某一行（弹菜单）。
+    """**拟人地**右键某一行（弹菜单）。
 
-    :param settle: 点完等多久让菜单画出来。太短会抓不到菜单。
+    .. note::
+       落点走 :func:`roster.point_in_row`（行内随机偏一点，不是回回正中）；
+       按住时长和点完的等待都是随机的 —— 菜单画出来要多久并不固定。
     """
-    km.move_to(*client.to_screen(*row.center))
-    time.sleep(0.2)
-    km.click(MouseButton.RIGHT)
-    time.sleep(settle)
+    from .roster import point_in_row
+
+    p = profile or HumanProfile()
+    rng = rng or random.Random()
+    human_move_to(km, *point_in_row(client, row, rng), tolerance=5, profile=p, rng=rng)
+    time.sleep(rng.uniform(0.12, 0.38))
+    km.mouse(MouseButton.RIGHT)
+    time.sleep(rng.uniform(0.06, 0.15))
+    km.mouse(0)
+    time.sleep(rng.uniform(0.65, 1.15))
 
 
 def find_menu_item(
@@ -139,21 +148,25 @@ def click_menu_item(
     *,
     timeout: float = 2.5,
     threshold: float = 0.6,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> bool:
     """菜单已经弹出时，找到并点掉某一项。返回是否成功。
 
     会重试到 ``timeout`` —— 菜单从右键到画出来有几十毫秒延迟，
-    抓早了就是空的。
+    抓早了就是空的。点到菜单项的动作本身是拟人的
+    （弧线移动 + 随机落点 + 随机按住时长）。
     """
+    p = profile or HumanProfile()
+    rng = rng or random.Random()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         view = grab_frame(client, settle=0.25)
         spot = find_menu_item(matcher, view, template, threshold=threshold)
         if spot is not None:
-            km.move_to(*client.to_screen(*spot))
-            time.sleep(0.12)
-            km.click()
-            time.sleep(0.5)
+            human_move_to(km, *client.to_screen(*spot), tolerance=6, profile=p, rng=rng)
+            human_click(km, profile=p, rng=rng)
+            time.sleep(rng.uniform(0.35, 0.85))
             return True
     return False
 
@@ -165,6 +178,8 @@ def clear_others(
     row: ScanRow,
     *,
     timeout: float = 2.5,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> bool:
     """右键某一行 -> 点「清除其他结果」。返回是否成功。
 
@@ -172,8 +187,10 @@ def clear_others(
        要**先在游戏里 Ctrl+单击选好**要保留的行（:func:`ctrl_click_rows`），
        否则这个操作会把列表清空。
     """
-    right_click_row(client, km, row)
-    return click_menu_item(client, km, matcher, MENU_CLEAR_OTHERS, timeout=timeout)
+    rng = rng or random.Random()
+    right_click_row(client, km, row, profile=profile, rng=rng)
+    return click_menu_item(client, km, matcher, MENU_CLEAR_OTHERS,
+                           timeout=timeout, profile=profile, rng=rng)
 
 
 def warp_to_row(
@@ -194,19 +211,27 @@ def scroll_list(
     km: JDKeyDevice,
     window: UiWindow,
     notches: int,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> None:
     """把鼠标移到列表上再滚轮。**正 = 向上，负 = 向下。**
+
+    拟人版：鼠标用 :func:`~autobot.human.human_move_to` 走过去（弧线 + 加减速），
+    滚轮用 :func:`~autobot.human.human_scroll` —— 真人是"拨几下、停一停、再拨几下"，
+    不是一口气滚 14 格。
 
     .. note::
        滚轮事件送给**光标下**的窗口，所以必须先把鼠标移到列表区域内，
        否则滚的是别的地方（或者什么都不滚）。
     """
+    p = profile or HumanProfile()
+    rng = rng or random.Random()
     cx = window.x + window.w // 2
     cy = window.y + window.h // 2
-    km.move_to(*client.to_screen(cx, cy))
-    time.sleep(0.12)
-    km.scroll(notches)
-    time.sleep(0.45)
+    human_move_to(km, *client.to_screen(cx, cy), tolerance=24, profile=p, rng=rng)
+    human_scroll(km, notches, profile=p, rng=rng)
+    time.sleep(rng.uniform(0.25, 0.65))
 
 
 def select_across_pages(

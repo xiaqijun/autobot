@@ -29,11 +29,14 @@
 
 怎么选
 ======
-* **``Shift``+单击 = 选一段**（从锚点连到点的那行）。实测稳定。
-* ``Ctrl``+单击 = **替换**整段选区，**不是"加进去"**（实测三次都一样）。
+* **``Shift``+单击 = 选一段**（从锚点连到点的那行）—— 适合目标本来就成片的情况
+* **``Ctrl``+单击 = 切换**这一行（加进去 / 拿掉）—— 可以一个一个点出**任意组合**
 
-所以**一次只能有一段**。要保留的如果本来就连着（比如 3 行「废弃老巢」），
-一次就够；不连续的话得靠"清除结果"分趟做，见 :func:`plan_runs`。
+  实测（在只有 4 行可见的小窗口上，按正确时序）::
+
+      单击第 0 行 + Ctrl+点第 1 行      -> 2 条 ✅
+      再 Ctrl+点第 2 行                 -> 3 条 ✅
+      再 Ctrl+点第 2 行（同一个）       -> 2 条 ✅（能取消）
 
 ⚠️ 时序铁律：**先移动 -> 再按修饰键 -> 最后点击**
 =================================================
@@ -42,17 +45,32 @@
     先移到位置 -> Shift -> 单击          4 条 ✅（连测 3 次都一致）
     Shift -> 移动 -> 单击                1 条 ❌（退化成了普通单击）
 
-原因没去深究（大概是游戏把"按住 Shift 时的鼠标移动"当成另一种手势），
+原因没去深究（大概是游戏把"按住修饰键时的鼠标移动"当成另一种手势），
 反正时序固定下来就好。
+
+.. warning::
+   这条铁律**坑过两次**：
+
+   * ``actions.ctrl_click_rows()`` 一直按住 Ctrl 再逐行移动 —— **只会选中最后一行**
+   * "``Ctrl``+单击 = 替换"这个**错误结论**也是测试时踩了同一个坑得出来的
+     （那几次的时序是"先按 Ctrl -> 再移动 -> 点击"），
+     于是"选区永远只有一段"这个限制根本不存在
 """
 
 from __future__ import annotations
 
+import random
 import time
 from dataclasses import dataclass
 
 from .clipboard import read_text, write_text
-from .jdkey import JDKeyDevice, Modifier
+from .human import (
+    HumanProfile,
+    human_click,
+    human_key,
+    human_move_to,
+)
+from .jdkey import JDKeyDevice, Modifier, MouseButton
 from .scanner import ScanRow
 from .window import EveClient
 
@@ -64,7 +82,10 @@ __all__ = [
     "page_notches",
     "click_row",
     "shift_click_row",
+    "ctrl_click_row",
     "select_range",
+    "select_rows",
+    "reset_selection",
     "copy_selection",
     "read_all",
     "page_entries",
@@ -193,24 +214,88 @@ def parse_anomalies(text: str) -> list[Anomaly]:
 
 
 # --------------------------------------------------------------------- 逐个动作
+#
+# 这里所有动作都走**拟人化**（见 :mod:`autobot.human`），不用 :meth:`JDKeyDevice.move_to`
+# / :meth:`click` 那套机械做法。区别：
+#
+# ==========  ==============================  ==========================
+#            机械                           拟人
+# ==========  ==============================  ==========================
+# 鼠标轨迹    直线 + 闭环微调                  贝塞尔弧线 + 最小抖动速度剖面 + 手抖 + 过冲回修
+# 落点        每次都是行正中                   行内随机偏一点
+# 停顿        固定值（0.15 / 0.2 / 0.4…）      随机区间，长短不一
+# 按住时长    固定 50ms                       随机
+# 按键        10ms 内按下弹起，修饰键与主键    修饰键**包住**主键，松开有先后
+#             同时松
+# ==========  ==============================  ==========================
+#
+# 固定值本身就是机器特征 —— 人不会两次都停 150 毫秒。
+
+CLICK_SETTLE = (0.35, 1.15)
+"""单击之后到下一个动作之间的停顿（秒）。**随机区间**，别每次都一样。"""
+
+MOD_CLICK_SETTLE = (0.22, 0.65)
+"""修饰键+单击之后的停顿（秒）。"""
+
+
+def point_in_row(
+    client: EveClient, row: ScanRow, rng: random.Random
+) -> tuple[int, int]:
+    """在行内随机挑一个落点。**真人不会每次都点正中心。**
+
+    x 用高斯抖动（σ = 行宽的 15%），但避开最右边（那是滚动条列）；
+    y 在行高内抖，留 5px 边距，免得跑到相邻行上。
+    """
+    fx, fy = row.center
+    width = max(1, row.x2 - row.x1)
+    lo_x = row.x1 + 20
+    hi_x = max(lo_x + 1, row.x2 - 45)
+    x = max(lo_x, min(hi_x, fx + int(rng.gauss(0.0, width * 0.15))))
+    lo_y = row.top + 5
+    hi_y = max(lo_y + 1, row.bottom - 5)
+    y = max(lo_y, min(hi_y, fy + int(rng.gauss(0.0, 1.7))))
+    return client.to_screen(x, y)
 
 
 def click_row(
-    client: EveClient, km: JDKeyDevice, row: ScanRow, *, settle: float = 0.4
+    client: EveClient,
+    km: JDKeyDevice,
+    row: ScanRow,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+    settle: tuple[float, float] | None = None,
 ) -> None:
-    """单击一行（**替换**整个选区）。
+    """**拟人地**单击一行（**替换**整个选区）。
+
+    机械做法长这样::
+
+        km.move_to(...)       # 直线、瞬时速度、每次都落在正中心
+        time.sleep(0.15)      # 固定 150ms，分毫不差
+        km.click()            # 固定按住 50ms
+        time.sleep(0.4)       # 固定 400ms
+
+    现在是：拟人轨迹（弧线 + 加减速 + 手抖 + 过冲回修）-> 行内随机落点 ->
+    随机停顿 -> 随机按住时长 -> 随机收尾停顿。
 
     .. note::
-       先移动到位置、再点 —— 中间不带任何修饰键，所以时序铁律不影响它。
+       整段移动都发生在**按下任何修饰键之前**，所以符合时序铁律。
     """
-    km.move_to(*client.to_screen(*row.center))
-    time.sleep(0.15)
-    km.click()
-    time.sleep(settle)
+    p = profile or HumanProfile()
+    rng = rng or random.Random()
+    human_move_to(km, *point_in_row(client, row, rng), tolerance=5, profile=p, rng=rng)
+    human_click(km, profile=p, rng=rng)
+    time.sleep(rng.uniform(*(settle or CLICK_SETTLE)))
 
 
 def shift_click_row(
-    client: EveClient, km: JDKeyDevice, row: ScanRow, *, settle: float = 0.45
+    client: EveClient,
+    km: JDKeyDevice,
+    row: ScanRow,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+    settle: tuple[float, float] | None = None,
 ) -> None:
     """``Shift``+单击一行 —— 把选区**从锚点连到这里**。
 
@@ -218,16 +303,104 @@ def shift_click_row(
        **必须先移动到位置，再按 Shift，最后点。**
        反过来（按住 Shift 期间移动鼠标）会退化成普通单击，实测只选中 1 行。
     """
-    km.move_to(*client.to_screen(*row.center))     # ① 先到位
-    time.sleep(0.2)
-    km.modifier_down(LSHIFT)                       # ② 再按 Shift（此后不再移动）
+    _mod_click_row(client, km, row, Modifier.LSHIFT,
+                   profile=profile, rng=rng, settle=settle)
+
+
+def ctrl_click_row(
+    client: EveClient,
+    km: JDKeyDevice,
+    row: ScanRow,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+    settle: tuple[float, float] | None = None,
+) -> None:
+    """``Ctrl``+单击一行 —— **切换**这一行的选中状态（加进去 / 拿掉）。
+
+    所以可以一个一个点出任意组合，**选区不限于一段**。
+
+    .. important::
+       同样是**先移动 -> 再按 Ctrl -> 最后点击**（见 :func:`_mod_click_row`）。
+
+    .. note::
+       早先判"``Ctrl``+单击 = 替换"是**测错了** —— 那几次用的时序是
+       ``先按 Ctrl -> 再移动 -> 点击``，正好违反时序铁律，于是退化成普通单击。
+       按正确时序实测::
+
+           单击第 0 行 + Ctrl+点第 1 行      -> 2 条 ✅
+           再 Ctrl+点第 2 行                 -> 3 条 ✅
+           再 Ctrl+点第 2 行（同一个）       -> 2 条 ✅（能取消）
+    """
+    _mod_click_row(client, km, row, Modifier.LCTRL,
+                   profile=profile, rng=rng, settle=settle)
+
+
+def _mod_click_row(
+    client: EveClient,
+    km: JDKeyDevice,
+    row: ScanRow,
+    mod: Modifier,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+    settle: tuple[float, float] | None = None,
+) -> None:
+    """修饰键 + 单击的**统一实现**（拟人版）。
+
+    .. important::
+       **时序铁律：先移动 -> 再按修饰键 -> 最后点击。**
+
+       实测对比::
+
+           先移到位置 -> Shift -> 单击       4 条 ✅（连测 3 次都一致）
+           Shift -> 移动 -> 单击             1 条 ❌（退化成普通单击）
+
+       原因是按住修饰键之后的鼠标移动会被游戏当成别的手势。
+       ``actions.ctrl_click_rows()`` 原来就是"按住 Ctrl 再逐行移动"，一直是坏的。
+
+       所以这里**所有鼠标移动都在按修饰键之前做完**，而且刻意不调
+       :func:`human_click` —— 它有一定概率在松手后补一点尾动，
+       那会变成"按住修饰键时移动鼠标"。
+    """
+    p = profile or HumanProfile()
+    rng = rng or random.Random()
+
+    human_move_to(km, *point_in_row(client, row, rng), tolerance=5, profile=p, rng=rng)
+    time.sleep(rng.uniform(0.10, 0.34))          # 到位后、按键前的停顿
+    km.modifier_down(mod)                        # 此后不再移动鼠标
     try:
-        time.sleep(0.25)
-        km.click()                                 # ③ 点
-        time.sleep(0.25)
+        time.sleep(rng.uniform(0.07, 0.22))
+        km.mouse(MouseButton.LEFT)
+        time.sleep(rng.uniform(0.06, 0.14))      # 按住时长随机
+        km.mouse(0)
+        time.sleep(rng.uniform(0.05, 0.16))
     finally:
         km.modifier_up()
-    time.sleep(settle)
+    time.sleep(rng.uniform(*(settle or MOD_CLICK_SETTLE)))
+
+
+def reset_selection(
+    client: EveClient,
+    km: JDKeyDevice,
+    row: ScanRow,
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+) -> None:
+    """把 ``row`` 先选中、再取消 —— 结果是**整个列表都没有选中项**。
+
+    为什么需要它
+    ------------
+    **有行处于选中状态时，那一整行都会变亮**，行分隔线就淹没在亮块里，
+    :func:`autobot.scanner.find_scan_rows` 会切不出行 ——
+    实测 14 行的列表只切出 **1 行**（分隔线条带里出现一条 82 行高的亮带）。
+
+    而"普通单击 = 替换选区"和"``Ctrl``+单击 = 切换"这两条都实测过，
+    所以点一下、再 ``Ctrl`` 点一下同一行，就能把列表恢复成"什么都没选"。
+    """
+    click_row(client, km, row, profile=profile, rng=rng)
+    ctrl_click_row(client, km, row, profile=profile, rng=rng)
 
 
 def select_range(
@@ -236,41 +409,74 @@ def select_range(
     first: ScanRow,
     last: ScanRow | None = None,
     *,
-    settle: float = 0.45,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> None:
     """选中 ``first`` 到 ``last`` 这一段（``last`` 省略就只选 ``first``）。
 
     两步：单击 ``first`` 立锚点（会清掉之前的选区），再 Shift+单击 ``last``。
 
-    .. warning::
-       单击那一步是**替换**语义 —— 想保留的如果分成几段，
-       后一段会把前一段冲掉。见 :func:`plan_runs`。
+    .. note::
+       要选**不相邻**的多个目标请用 :func:`select_rows` ——
+       ``Ctrl``+单击是切换语义，可以任意组合。
     """
-    click_row(client, km, first, settle=settle)
+    rng = rng or random.Random()
+    click_row(client, km, first, profile=profile, rng=rng)
     if last is not None and last is not first:
-        shift_click_row(client, km, last, settle=settle)
+        shift_click_row(client, km, last, profile=profile, rng=rng)
+
+
+def select_rows(
+    client: EveClient,
+    km: JDKeyDevice,
+    picks: list[ScanRow],
+    *,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+) -> None:
+    """选中若干行 —— **任意组合，不限于一段**。
+
+    第一行用普通单击（它会**替换**掉之前的选区、顺便立下锚点），
+    其余全部 ``Ctrl``+单击（切换语义，一个个加上去）。
+    """
+    rng = rng or random.Random()
+    for index, row in enumerate(picks):
+        if index == 0:
+            click_row(client, km, row, profile=profile, rng=rng)
+        else:
+            ctrl_click_row(client, km, row, profile=profile, rng=rng)
 
 
 # ------------------------------------------------------------------ 从剪贴板读
 
 
-def copy_selection(km: JDKeyDevice, *, attempts: int = 4, wait: float = 0.85) -> list[Anomaly] | None:
+def copy_selection(
+    km: JDKeyDevice,
+    *,
+    attempts: int = 4,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
+) -> list[Anomaly] | None:
     """复制**当前选中的**内容并读出来。没复制到返回 ``None``。
 
     实测复制**偶尔不生效**（剪贴板里还是哨兵），所以要重试。
 
     .. note::
+       发送用 :func:`human_key`，不是 ``km.hotkey()`` 那种 ``AUTO_10MS``
+       （10ms 内按下弹起、修饰键和主键同时松开）—— 那个时序一眼是机器。
+
        复制**不会**清掉选区 —— 所以可以先"复制核对一下选对了没"，
        确认之后再动手清除。实测连读两次结果一样。
     """
+    rng = rng or random.Random()
     for _ in range(attempts):
         write_text(SENTINEL)
-        km.hotkey("c", modifiers=LCTRL)
-        time.sleep(wait)
+        human_key(km, "c", LCTRL, profile=profile, rng=rng)
+        time.sleep(rng.uniform(0.7, 1.35))
         got = read_text()
         if got != SENTINEL:
             return parse_anomalies(got)
-        time.sleep(0.45)
+        time.sleep(rng.uniform(0.4, 0.9))
     return None
 
 
@@ -282,6 +488,8 @@ def read_all(
     focus_index: int = 1,
     expect: float | None = None,
     attempts: int = 6,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> list[Anomaly] | None:
     """读**完整列表**（``Ctrl+A`` + 复制）。
 
@@ -298,12 +506,14 @@ def read_all(
     """
     if not rows:
         return None
-    click_row(client, km, rows[min(focus_index, len(rows) - 1)])
+    rng = rng or random.Random()
+    click_row(client, km, rows[min(focus_index, len(rows) - 1)],
+              profile=profile, rng=rng)
     best: list[Anomaly] | None = None
     for _ in range(attempts):
-        km.hotkey("a", modifiers=LCTRL)
-        time.sleep(0.45)
-        got = copy_selection(km, attempts=1)
+        human_key(km, "a", LCTRL, profile=profile, rng=rng)
+        time.sleep(rng.uniform(0.35, 0.75))
+        got = copy_selection(km, attempts=1, profile=profile, rng=rng)
         if got and (best is None or len(got) > len(best)):
             best = got
         if got:
@@ -311,12 +521,18 @@ def read_all(
                 return got
             if not expect and len(got) > len(rows):
                 return got
-        time.sleep(0.4)
+        time.sleep(rng.uniform(0.35, 0.85))
     return best
 
 
 def page_entries(
-    client: EveClient, km: JDKeyDevice, rows: list[ScanRow], *, attempts: int = 3
+    client: EveClient,
+    km: JDKeyDevice,
+    rows: list[ScanRow],
+    *,
+    attempts: int = 3,
+    profile: HumanProfile | None = None,
+    rng: random.Random | None = None,
 ) -> list[Anomaly] | None:
     """问出**当前这一屏**是哪几条：单击第 0 行 + ``Shift``+单击最后一行 + 复制。
 
@@ -326,10 +542,21 @@ def page_entries(
     .. warning::
        它会把整页选中（**并冲掉之前的选区**），所以只能在选择动作**之前**用。
     """
+    rng = rng or random.Random()
     for _ in range(attempts):
-        click_row(client, km, rows[0])
-        shift_click_row(client, km, rows[-1])
-        got = copy_selection(km, attempts=2)
+        click_row(client, km, rows[0], profile=profile, rng=rng)
+        if len(rows) >= 3:
+            # ⚠️ **最下面那一行不能用 Shift 点。**
+            # 实测（7 行可见）：Shift 点第 0~5 行都正常，一点第 6 行就只选中锚点那一行。
+            #    第2行+Shift第5行 -> 4 条 ✅
+            #    第0行+Shift第5行 -> 6 条 ✅
+            #    第0行+Shift第6行 -> 1 条 ❌（末行）
+            #    第1行+Shift第6行 -> 1 条 ❌（末行）
+            # 而**普通单击**末行是好的（逐行核对过），Ctrl+单击也是好的。
+            # 所以末行改用 Ctrl+单击单独加进来。
+            shift_click_row(client, km, rows[-2], profile=profile, rng=rng)
+            ctrl_click_row(client, km, rows[-1], profile=profile, rng=rng)
+        got = copy_selection(km, attempts=2, profile=profile, rng=rng)
         if got:
             return got
     return None
@@ -341,7 +568,9 @@ def page_entries(
 def plan_runs(indices: list[int]) -> list[tuple[int, int]]:
     """把排好序的下标切成**连续的段**，返回 ``[(起, 止), ...]``（都含端点）。
 
-    用途：``Shift``+单击一次只能选一段，所以先看看目标分成几段::
+    用途：用 ``Shift``+单击一把选一段（比逐行 ``Ctrl``+单击少点很多下）。
+    不相邻的目标也可以全部用 ``Ctrl``+单击点出来（见 :func:`select_rows`），
+    只是点得多一些 —— 分段只是为了**少点几下**，不是硬限制::
 
         >>> plan_runs([3, 4, 5])
         [(3, 5)]

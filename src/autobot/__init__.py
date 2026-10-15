@@ -24,6 +24,15 @@ from .jdkey import (
     Modifier,
     MouseButton,
 )
+from .window import (
+    TRINITY_CLASS,
+    EveClient,
+    WindowError,
+    WindowGeometry,
+    find_client,
+    find_eve_clients,
+    find_occluders,
+)
 
 __version__ = "0.1.0"
 
@@ -44,5 +53,12 @@ __all__ = [
     "WRITE_SIZE",
     "CONTROL_USAGE_PAGE",
     "CONTROL_USAGE",
+    "TRINITY_CLASS",
+    "EveClient",
+    "WindowGeometry",
+    "WindowError",
+    "find_eve_clients",
+    "find_client",
+    "find_occluders",
     "__version__",
 ]

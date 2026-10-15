@@ -1,0 +1,500 @@
+"""窗口定位、状态管理与**坐标换算**。
+
+这个模块最容易出错的地方是坐标换算，所以先说清楚
+================================================================
+
+屏幕上有三套坐标，混用不会报错，只会静默偏移：
+
+============  ==========================================  ==========
+坐标系        含义                                        原点
+============  ==========================================  ==========
+画面坐标(WGC)  抓到的图里的像素位置，识别算法用它            (0,0) = 画面左上
+窗口坐标      相对窗口的偏移                               (0,0) = 窗口左上
+屏幕坐标       硬件鼠标的绝对位移最终落在这里               (0,0) = 主屏左上
+============  ==========================================  ==========
+
+**唯一需要记住的换算**：
+
+    屏幕坐标 = 画面坐标 + 画面原点
+
+而画面原点**不能想当然地取 ``GetWindowRect``** —— 实测（无边框窗口）：
+
+============  ==================  ==========
+来源          原点                尺寸
+============  ==================  ==========
+GetWindowRect  (-8, -8)            1936x1048
+**DWM 扩展边框**  **(-1, -8)**      **1922x1041**   ← WGC 画面就是这个
+============  ==================  ==========
+
+差了 7 像素。原因：DWM 给无边框窗口留了一圈**不可见的调整边框**（用于拖拽缩放），
+它占位置但不显示。``GetWindowRect`` 把它算进去了，DWM 的扩展边框不算。
+
+验证方法见 ``scripts/measure_frame_origin.py``：
+用 dxcam 的桌面图作基准，暴力搜索使两图差异最小的偏移，结果 MAD=0.58
+（次佳 15.52，差 26 倍），5 轮一致命中 (-1, -8)。
+
+**所以本模块的几何一律取 DWM 扩展边框，与抓屏画面逐像素对齐。**
+"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from ctypes import wintypes
+from dataclasses import dataclass
+
+__all__ = [
+    "TRINITY_CLASS",
+    "WindowGeometry",
+    "EveClient",
+    "WindowError",
+    "find_eve_clients",
+    "find_client",
+    "list_windows",
+    "window_text",
+    "is_minimized",
+    "restore_window",
+    "minimize_window",
+    "find_occluders",
+    "ensure_dpi_awareness",
+    "dpi_awareness",
+    "window_dpi",
+]
+
+TRINITY_CLASS = "trinityWindow"
+"""EVE 游戏客户端的主窗口类名。
+
+**识别客户端必须用这个，不能用进程名。** 详见 ``docs/tech-stack.md`` §9：
+``eve-online.exe`` 是 Electron 启动器（含 6~7 个辅助进程），
+真正的游戏本体是 ``exefile.exe``。按进程名过滤会把启动器当成客户端。
+"""
+
+_GW_HWNDPREV = 3
+_DWMWA_EXTENDED_FRAME_BOUNDS = 9
+_SW_MINIMIZE, _SW_SHOWNOACTIVATE, _SW_RESTORE = 6, 4, 9
+
+
+class WindowError(RuntimeError):
+    """窗口相关操作失败。"""
+
+
+if sys.platform == "win32":
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+
+    _WNDENUMPROC = ctypes.WINFUNCTYPE(
+        wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+    )
+    _user32.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
+    _user32.EnumWindows.restype = wintypes.BOOL
+    _user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _user32.IsWindow.argtypes = [wintypes.HWND]
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.IsIconic.argtypes = [wintypes.HWND]
+    _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    _user32.GetWindow.restype = wintypes.HWND
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.ShowWindow.restype = wintypes.BOOL
+    _user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    _user32.GetDpiForWindow.restype = wintypes.UINT
+    _dwmapi.DwmGetWindowAttribute.argtypes = [
+        wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD
+    ]
+    _dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+
+
+# ------------------------------------------------------------------ DPI
+
+
+def dpi_awareness() -> str:
+    """返回当前进程的 DPI 感知级别（``"per-monitor"`` / ``"system"`` / ``"unaware"`` / ``"未知"``）。
+
+    .. note::
+       为什么要关心：**非 DPI 感知的进程拿到的是被系统缩放过的逻辑坐标**，
+       而 WGC / dxcam 给的是**物理像素**。在 150% 缩放的屏幕上两者差 1.5 倍，
+       据此算出的点击坐标会整体错位。
+    """
+    if sys.platform != "win32":
+        return "未知"
+    try:
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        value = ctypes.c_int()
+        if shcore.GetProcessDpiAwareness(None, ctypes.byref(value)) == 0:
+            return {0: "unaware", 1: "system", 2: "per-monitor"}.get(value.value, "未知")
+    except (OSError, AttributeError):
+        pass
+    try:
+        if _user32.IsProcessDPIAware():
+            return "system"
+        return "unaware"
+    except AttributeError:
+        return "未知"
+
+
+def ensure_dpi_awareness() -> str:
+    """确保进程是 DPI 感知的，返回设置后的级别。
+
+    幂等：已经设置过会直接返回当前级别。三级回退是为了兼容不同 Windows 版本。
+    """
+    if sys.platform != "win32":
+        return "未知"
+    current = dpi_awareness()
+    if current == "per-monitor":
+        return current
+
+    # Win10 1703+：Per-Monitor V2，能正确处理跨屏不同缩放
+    for attempt in (
+        lambda: _user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)),
+        lambda: ctypes.WinDLL("shcore").SetProcessDpiAwareness(2),
+        lambda: _user32.SetProcessDPIAware(),
+    ):
+        try:
+            if attempt():
+                break
+        except (OSError, AttributeError, TypeError):
+            continue
+    return dpi_awareness()
+
+
+def window_dpi(hwnd: int) -> int:
+    """窗口所在显示器的 DPI（96 = 100% 缩放）。"""
+    if sys.platform != "win32":
+        return 96
+    try:
+        return int(_user32.GetDpiForWindow(wintypes.HWND(hwnd))) or 96
+    except (OSError, AttributeError):
+        return 96
+
+
+# ------------------------------------------------------------------ 基础查询
+
+
+def _class_name(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    _user32.GetClassNameW(wintypes.HWND(hwnd), buf, 256)
+    return buf.value
+
+
+def window_text(hwnd: int) -> str:
+    """窗口标题。"""
+    if sys.platform != "win32":
+        return ""
+    length = int(_user32.GetWindowTextLengthW(wintypes.HWND(hwnd)))
+    buf = ctypes.create_unicode_buffer(max(length + 1, 2))
+    _user32.GetWindowTextW(wintypes.HWND(hwnd), buf, len(buf))
+    return buf.value
+
+
+def is_minimized(hwnd: int) -> bool:
+    """窗口是否处于最小化状态。
+
+    **最小化的窗口抓不到画面** —— 这是 DWM 的硬边界，不是抓屏库的问题。
+    """
+    if sys.platform != "win32":
+        return False
+    return bool(_user32.IsIconic(wintypes.HWND(hwnd)))
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    r = wintypes.RECT()
+    _user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def _dwm_frame_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """DWM 扩展边框 —— **与 WGC 画面逐像素对应**的那个矩形。
+
+    取不到时返回 None（极少数窗口不支持，此时只能退回 GetWindowRect，
+    调用方需要知道这个退化会发生）。
+    """
+    r = wintypes.RECT()
+    hr = _dwmapi.DwmGetWindowAttribute(
+        wintypes.HWND(hwnd),
+        wintypes.DWORD(_DWMWA_EXTENDED_FRAME_BOUNDS),
+        ctypes.byref(r),
+        ctypes.sizeof(r),
+    )
+    if hr != 0:
+        return None
+    return r.left, r.top, r.right, r.bottom
+
+
+# ------------------------------------------------------------------ 几何
+
+
+@dataclass(frozen=True)
+class WindowGeometry:
+    """窗口几何。
+
+    :param x/y/width/height: **画面矩形**（DWM 扩展边框），与抓屏画面逐像素对应。
+    :param frame_from_dwm: 画面矩形是否来自 DWM。
+        为 ``False`` 说明 DWM 查询失败，已退化为 ``GetWindowRect`` ——
+        此时画面和矩形**很可能对不齐**，坐标换算会整体偏移。
+    """
+
+    x: int
+    y: int
+    width: int
+    height: int
+    frame_from_dwm: bool = True
+
+    @property
+    def right(self) -> int:
+        return self.x + self.width
+
+    @property
+    def bottom(self) -> int:
+        return self.y + self.height
+
+    @property
+    def rect(self) -> tuple[int, int, int, int]:
+        return self.x, self.y, self.width, self.height
+
+    def overlaps(self, other: "WindowGeometry") -> bool:
+        return not (
+            self.right <= other.x
+            or other.right <= self.x
+            or self.bottom <= other.y
+            or other.bottom <= self.y
+        )
+
+    def intersection_area(self, other: "WindowGeometry") -> int:
+        w = min(self.right, other.right) - max(self.x, other.x)
+        h = min(self.bottom, other.bottom) - max(self.y, other.y)
+        return max(0, w) * max(0, h)
+
+
+@dataclass(frozen=True)
+class EveClient:
+    """一个 EVE 游戏客户端窗口。
+
+    :param hwnd: 窗口句柄。
+    :param character: 从标题 ``EVE - <角色名>`` 里解出的角色名。
+    :param title: 原始窗口标题。
+    :param geometry: 几何信息（画面矩形）。
+    :param minimized: 是否最小化。**最小化时抓不到画面**。
+    :param visible: 是否可见（``WS_VISIBLE``）。
+    """
+
+    hwnd: int
+    character: str
+    title: str
+    geometry: WindowGeometry
+    minimized: bool
+    visible: bool
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """画面尺寸 ``(宽, 高)``，应等于抓到的 numpy 数组的 ``shape[:2][::-1]``。"""
+        return self.geometry.width, self.geometry.height
+
+    @property
+    def capturable(self) -> bool:
+        """当前是否抓得到画面。最小化的窗口抓不到。"""
+        return not self.minimized
+
+    def to_screen(self, x: float, y: float) -> tuple[int, int]:
+        """**画面坐标 → 屏幕坐标。**
+
+        识别算法给出画面里的位置后，喂给硬件鼠标前必须经过这一步。
+        """
+        return int(round(self.geometry.x + x)), int(round(self.geometry.y + y))
+
+    def to_local(self, sx: float, sy: float) -> tuple[int, int]:
+        """屏幕坐标 → 画面坐标。"""
+        return int(round(sx - self.geometry.x)), int(round(sy - self.geometry.y))
+
+    def region_to_screen(
+        self, region: tuple[int, int, int, int]
+    ) -> tuple[int, int, int, int]:
+        """把画面坐标的区域 ``(x1, y1, x2, y2)`` 换算成屏幕矩形。"""
+        x1, y1 = self.to_screen(region[0], region[1])
+        x2, y2 = self.to_screen(region[2], region[3])
+        return x1, y1, x2, y2
+
+
+def _geometry(hwnd: int) -> WindowGeometry:
+    frame = _dwm_frame_rect(hwnd)
+    if frame is not None:
+        left, top, right, bottom = frame
+        return WindowGeometry(left, top, right - left, bottom - top, True)
+    left, top, right, bottom = _window_rect(hwnd)
+    return WindowGeometry(left, top, right - left, bottom - top, False)
+
+
+# ------------------------------------------------------------------ 查找客户端
+
+
+def _enum_top_level() -> list[tuple[int, str]]:
+    """当前桌面所有顶层窗口 ``[(hwnd, 类名), ...]``。"""
+    out: list[tuple[int, str]] = []
+
+    @_WNDENUMPROC
+    def cb(hwnd: int, _lp: int) -> bool:
+        out.append((int(hwnd), _class_name(int(hwnd))))
+        return True
+
+    _user32.EnumWindows(cb, 0)
+    return out
+
+
+def _character_from_title(title: str) -> str:
+    """从 ``"EVE - danzifeidudu1"`` 里取出 ``"danzifeidudu1"``。
+
+    取不到时返回空串（登录前标题可能不带头像/角色名）。
+    """
+    if " - " not in title:
+        return ""
+    return title.rsplit(" - ", 1)[-1].strip()
+
+
+def _to_client(hwnd: int) -> EveClient:
+    title = window_text(hwnd)
+    return EveClient(
+        hwnd=hwnd,
+        character=_character_from_title(title),
+        title=title,
+        geometry=_geometry(hwnd),
+        minimized=is_minimized(hwnd),
+        visible=bool(_user32.IsWindowVisible(wintypes.HWND(hwnd))),
+    )
+
+
+def find_eve_clients() -> list[EveClient]:
+    """找出所有 EVE 游戏客户端，按位置排序（左上到右下）。
+
+    按**窗口类名** ``trinityWindow`` 识别，不用进程名 —— 见模块文档。
+
+    会自动确保 DPI 感知，否则 ``GetWindowRect`` / DWM 返回的是缩放后的逻辑坐标，
+    和抓屏画面的物理像素对不上。
+    """
+    if sys.platform != "win32":
+        return []
+    ensure_dpi_awareness()
+    clients = [_to_client(h) for h, cls in _enum_top_level() if cls == TRINITY_CLASS]
+    # 多开时按屏幕位置排序，让顺序和"人看着屏幕从上往下数"一致，便于对照
+    clients.sort(key=lambda c: (c.geometry.y, c.geometry.x))
+    return clients
+
+
+def find_client(character: str | None = None) -> EveClient | None:
+    """按角色名找客户端；不传则返回第一个。
+
+    角色名用**不区分大小写的前缀**匹配，方便只写一半。
+    """
+    clients = find_eve_clients()
+    if not clients:
+        return None
+    if character is None:
+        return clients[0]
+    want = character.strip().lower()
+    for c in clients:
+        if c.character.lower() == want:
+            return c
+    for c in clients:
+        if c.character.lower().startswith(want):
+            return c
+    return None
+
+
+# ------------------------------------------------------------------ 窗口状态
+
+
+def restore_window(hwnd: int, *, activate: bool = False) -> None:
+    """把窗口从最小化还原。
+
+    :param activate: 是否让它获得焦点。默认否 —— 抢焦点会打断用户。
+    """
+    if sys.platform != "win32":
+        raise WindowError("仅支持 Windows")
+    if not _user32.IsIconic(wintypes.HWND(hwnd)):
+        return
+    _user32.ShowWindow(
+        wintypes.HWND(hwnd), _SW_RESTORE if activate else _SW_SHOWNOACTIVATE
+    )
+
+
+def minimize_window(hwnd: int) -> None:
+    """最小化窗口。
+
+    .. warning::
+       最小化后**抓不到画面**（DWM 停止合成该窗口）。自动化过程中不要这么做。
+    """
+    if sys.platform != "win32":
+        raise WindowError("仅支持 Windows")
+    _user32.ShowWindow(wintypes.HWND(hwnd), _SW_MINIMIZE)
+
+
+# ------------------------------------------------------------------ 遮挡分析
+
+
+def find_occluders(hwnd: int, *, min_area: int = 4096) -> list[dict]:
+    """找出**盖在目标窗口上面**的可见窗口，按 z 序从高到低。
+
+    用 ``GetWindow(hwnd, GW_HWNDPREV)`` 沿 z 序向上走，而不是靠 ``EnumWindows``
+    的枚举顺序 —— 后者不保证是 z 序。
+
+    :param min_area: 重叠面积小于这个值的不算（默认 4096 像素），
+        免得把边角蹭到一点的窗口也报出来。
+
+    .. note::
+       这只影响"**看**"—— 本项目用 WGC 抓窗口自身，被遮挡照样抓得到
+       （已实测：盖板铺满时 dxcam 看到 100% 洋红，WGC 看到 0%）。
+       这个函数主要用于**诊断**和判断哪个客户端在"最前面"。
+
+    .. warning::
+       这里只判断 **z 序 + 可见 + 几何重叠**，**不看窗口是不是透明的**。
+       所以可能列出实际上不挡视线的窗口（例如 IME 的透明输入层
+       ``Windows.UI.Core.CoreWindow``，它铺满全屏但看不见）。
+       要判断"肉眼是否被挡"，还得结合画面内容。
+    """
+    if sys.platform != "win32":
+        return []
+    if not _user32.IsWindow(wintypes.HWND(hwnd)):
+        return []
+
+    target = _geometry(hwnd)
+    out: list[dict] = []
+    cur = _user32.GetWindow(wintypes.HWND(hwnd), _GW_HWNDPREV)
+    while cur:
+        cur_int = int(cur)
+        if _user32.IsWindowVisible(wintypes.HWND(cur_int)):
+            geo = _geometry(cur_int)
+            area = target.intersection_area(geo)
+            if area >= min_area:
+                out.append({
+                    "hwnd": cur_int,
+                    "class": _class_name(cur_int),
+                    "title": window_text(cur_int),
+                    "geometry": geo,
+                    "overlap_area": area,
+                    "overlap_ratio": area / max(1, target.width * target.height),
+                })
+        cur = _user32.GetWindow(wintypes.HWND(cur_int), _GW_HWNDPREV)
+    return out
+
+
+def list_windows(*, visible_only: bool = True) -> list[dict]:
+    """列出顶层窗口，用于诊断"到底哪个窗口是哪个"。
+
+    返回项含 ``hwnd`` / ``class`` / ``title`` / ``geometry`` / ``visible`` / ``minimized``。
+    """
+    if sys.platform != "win32":
+        return []
+    out: list[dict] = []
+    for hwnd, cls in _enum_top_level():
+        visible = bool(_user32.IsWindowVisible(wintypes.HWND(hwnd)))
+        if visible_only and not visible:
+            continue
+        out.append({
+            "hwnd": hwnd,
+            "class": cls,
+            "title": window_text(hwnd),
+            "geometry": _geometry(hwnd),
+            "visible": visible,
+            "minimized": is_minimized(hwnd),
+        })
+    return out

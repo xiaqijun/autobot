@@ -233,13 +233,20 @@ def build_mouse_report(
     buttons: int | MouseButton | Iterable[int | MouseButton] = 0,
     dx: int = 0,
     dy: int = 0,
+    wheel: int = 0,
 ) -> bytes:
-    """构造 64 字节鼠标报文体。``dx``/``dy`` 会被截断为低 8 位（与硬件一致）。"""
+    """构造 64 字节鼠标报文体。``dx``/``dy`` 会被截断为低 8 位（与硬件一致）。
+
+    :param wheel: 滚轮。**官方 DLL 里这一字节恒为 0**（见 ``docs/protocol.md``），
+        协议上留了位置但从未验证。这里开放出来是为了试出设备到底认不认——
+        见 ``scripts/test_wheel.py``。在验证清楚之前别在正式流程里用它。
+    """
     body = bytearray(BODY_SIZE)
     body[0] = TYPE_MOUSE
     body[1] = _mask(buttons)
     body[2] = dx & 0xFF
     body[3] = dy & 0xFF
+    body[4] = wheel & 0xFF
     return bytes(body)
 
 
@@ -434,7 +441,7 @@ class JDKeyDevice:
     # ------------------------------------------------------------------ 鼠标
 
     def mouse(self, buttons: int | MouseButton | Iterable[int | MouseButton] = 0,
-              dx: int = 0, dy: int = 0) -> None:
+              dx: int = 0, dy: int = 0, wheel: int = 0) -> None:
         """发送一次鼠标报文。
 
         .. warning::
@@ -446,9 +453,13 @@ class JDKeyDevice:
 
            本方法会记下这个状态（:attr:`held_buttons`），
            后续 :meth:`move` 发的报文会自动带上它 —— 这是拖拽能成立的前提。
+
+        .. warning::
+           ``wheel`` 对应报文体第 5 字节，**官方 DLL 里恒为 0、协议未定义**。
+           在 ``scripts/test_wheel.py`` 验证出结论之前别在正式流程里用它。
         """
         self._held = int(buttons)
-        self._write_body(build_mouse_report(buttons, dx, dy))
+        self._write_body(build_mouse_report(buttons, dx, dy, wheel))
 
     def move(self, dx: int, dy: int, *, step_delay: float = 0.0) -> None:
         """相对移动鼠标，自动把超出 ±127 的位移拆成多步。
@@ -618,6 +629,28 @@ class JDKeyDevice:
             self.move_to(x, y)
         finally:
             self.button_up()
+
+    def scroll(self, notches: int, *, step_delay: float = 0.012) -> None:
+        """滚轮滚动 ``notches`` 格。**正 = 向上，负 = 向下。**
+
+        .. note::
+           协议里滚轮那一字节官方 DLL **恒填 0**，文档原本记着"未验证"。
+           现在验证过了（见 ``scripts/test_wheel.py``）：
+
+           · 它是普通的 **int8 有符号**值，写 ``-1``（字节 ``0xFF``）就是向下滚一格
+           · **1 单位 = 1 格 = 标准鼠标的 120 delta**（用 Tk 探针量的）
+
+           单次报文最多 ±127 格，超了会自动拆成多次。
+        """
+        if notches == 0:
+            return
+        remaining = int(notches)
+        while remaining:
+            step = max(-127, min(127, remaining))
+            self.mouse(self._held, 0, 0, wheel=step & 0xFF)
+            remaining -= step
+            if remaining and step_delay:
+                time.sleep(step_delay)
 
     # ------------------------------------------------------------------ 拟人化
 

@@ -125,6 +125,60 @@ def test_reports_are_full_body_size() -> None:
         assert len(body) == BODY_SIZE, f"报文体应是 {BODY_SIZE} 字节，实际 {len(body)}"
 
 
+# ---------------------------------------------------------------- 滚轮
+
+
+def test_wheel_byte_is_written() -> None:
+    """滚轮写进报文体第 5 字节（实测设备认它，官方 DLL 里恒填 0）。"""
+    dev = make_bare_device()
+    dev.scroll(1)
+    assert dev.written[-1][4] == 0x01
+
+
+def test_scroll_down_uses_twos_complement() -> None:
+    """向下滚要写成 0xFF（int8 的 -1），不是 0x01。方向反了就滚错边。"""
+    dev = make_bare_device()
+    dev.scroll(-1)
+    assert dev.written[-1][4] == 0xFF
+
+
+def test_scroll_zero_is_a_noop() -> None:
+    """``scroll(0)`` 不该发任何报文 —— 否则每次空滚都会多滚一点。"""
+    dev = make_bare_device()
+    dev.scroll(0)
+    assert dev.written == []
+
+
+def test_scroll_splits_large_values() -> None:
+    """单次报文最多 ±127，更大的要拆开。128 格应当拆成两条。"""
+    dev = make_bare_device()
+    dev.scroll(128)
+    assert len(dev.written) == 2
+    assert dev.written[0][4] == 127
+    assert dev.written[1][4] == 1
+
+
+def test_scroll_splits_negative_large_values() -> None:
+    dev = make_bare_device()
+    dev.scroll(-200)
+    assert [b[4] for b in dev.written] == [(-127) & 0xFF, (-73) & 0xFF]
+
+
+def test_scroll_preserves_held_buttons() -> None:
+    """按着键滚轮，按键状态不能丢 —— 游戏里常用"按住不放 + 滚轮"。"""
+    dev = make_bare_device()
+    dev.button_down(MouseButton.RIGHT)
+    dev.scroll(3)
+    assert all(b[1] == RIGHT for b in dev.written)
+
+
+def test_scroll_does_not_touch_dx_dy() -> None:
+    dev = make_bare_device()
+    dev.scroll(2)
+    body = dev.written[-1]
+    assert body[2] == 0 and body[3] == 0
+
+
 # ---------------------------------------------------------------- 点击
 
 

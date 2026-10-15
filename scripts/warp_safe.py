@@ -60,6 +60,32 @@ PROFILE_DIR = _HERE.parent / "ui_profiles"
 ROW_H = 22
 """总览行高（像素），只用来造一个够高的行框给 right_click_row 用。"""
 
+SAFE_ROW = (263, 530, 455, 549)
+"""「安全点」窗口里那一行的屏幕范围 ``(x1, y1, x2, y2)``。
+
+实测（2026-10-15，1920x1032）：窗口标题「安全点 (角色名) [0]」在 y≈460，
+列头（标记/类型/跳跃/恒星系）在 y≈500，唯一那行
+「📍 安全点-1  坐标 0  S-0B8I*」在 **y≈530~549**，x 从 263 到 455。
+
+.. important::
+   这是个**一次性标定值**，而且是整条跑路链上最脆的一块：窗口挪了、或者
+   里面多了一行，这个坐标就不对了。
+
+   好在**错了是安全的** —— 右击到空白处根本不会出菜单，
+   :func:`~autobot.actions.warp_to_row` 找不到「跃迁至 0 m 内」就返回 False，
+   于是自动退到总览那条路（见 main）。不会瞎跳。
+
+   窗口挪了就用 ``--safe-row x1,y1,x2,y2`` 覆盖。
+"""
+
+
+def warp_safe_spot(client, km, matcher, *, region, rng) -> bool:
+    """试「安全点」窗口：右击那一行 -> 跃迁到 0 m 内。成功返回 True。"""
+    x1, y1, x2, y2 = region
+    row = ScanRow(index=0, top=y1, bottom=y2, x1=x1, x2=x2)
+    print(f"  试「安全点」窗口那一行（{x1},{y1})-({x2},{y2}）…")
+    return warp_to_row(client, km, matcher, row)
+
 
 def blue_rows_now(client, region=fc.DEFAULT_REGION):
     """抓一帧，返回总览里蓝色底纹的行 ``[(y1, y2, 占比), ...]``（从上到下）。"""
@@ -75,6 +101,10 @@ def main() -> int:
                     help=f"总览区域 x1,y1,x2,y2（默认 {fc.DEFAULT_REGION}）")
     ap.add_argument("--which", type=int, default=1,
                     help="蓝色的条有好几条时，跳第几条（从上往下数，默认 1 = 最上面那条）")
+    ap.add_argument("--safe-row", type=fc.parse_region, default=SAFE_ROW,
+                    help=f"「安全点」窗口里那一行的位置（默认 {SAFE_ROW}）")
+    ap.add_argument("--no-safe", action="store_true",
+                    help="不试「安全点」窗口，直接走总览那条路")
     ap.add_argument("--yes", action="store_true", help="真跳（不加就是演练）")
     args = ap.parse_args()
 
@@ -94,12 +124,24 @@ def main() -> int:
 
     km = JDKeyDevice()
     rng = random.Random()
+    matcher = Matcher(str(PROFILE_DIR), scales=(1.0,))
+
+    # ---- ① 先试「安全点」窗口（优先级最高的那个） ----
+    if args.yes and not args.no_safe:
+        with input_focus(client.hwnd):
+            human_pause(rng, (0.2, 0.4))
+            if warp_safe_spot(client, km, matcher, region=args.safe_row, rng=rng):
+                print("  ✅ 跃迁指令已发（安全点）")
+                return 0
+        print("  「安全点」窗口没点到（窗口挪了？里面空了？）—— 退到总览")
 
     with input_focus(client.hwnd):
         time.sleep(0.5)
         rows, (x1, y1, x2, y2) = blue_rows_now(client, args.region)
 
     print(f"总览区域 ({x1},{y1})-({x2},{y2})")
+    if not args.no_safe:
+        print(f"先试「安全点」窗口：{args.safe_row}")
     if not rows:
         print("  ❌ 没有蓝色底纹的行 —— 总览上没看到要跳的目标")
         print("     （「跃迁」页选对了吗？蓝色的条要真的在列表里）")
@@ -121,7 +163,8 @@ def main() -> int:
 
     if not args.yes:
         print()
-        print(f"  演练：会对 y={mid} 那一行右键 -> 跃迁到 0 m 内")
+        print(f"  演练：会先试「安全点」窗口（{args.safe_row}），")
+        print(f"        没点到才退到总览、对 y={mid} 那一行右键 -> 跃迁到 0 m 内")
         print("  确认无误后加 --yes 真跳。")
         return 0
 

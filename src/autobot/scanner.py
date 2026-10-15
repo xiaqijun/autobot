@@ -65,6 +65,7 @@ DEFAULT_FIRST_ROW_HINT = 60
 """从窗口顶部往下多少像素开始找图标。用来跳过标题栏和列头。"""
 
 _ICON_MIN_HEIGHT = 8
+_LINE_THRESHOLD = 0.6
 _ICON_CONTENT_THRESHOLD = 0.05
 _ICON_CONTRAST = 25
 _PITCH_TOLERANCE = 0.2
@@ -148,23 +149,125 @@ class ScrollState:
                 f"{' 可滚动' if self.scrollable else ' 一屏装得下'})")
 
 
-def _icon_blocks(strip: np.ndarray, *, start: int) -> list[tuple[int, int]]:
-    """在图标列里找"内容块"，返回 ``[(y1, y2), ...]``（相对窗口顶）。"""
+def _content_profile(strip: np.ndarray) -> np.ndarray:
+    """图标列每一行的"内容量"：这一行里有多少比例的像素跟背景明显不同。"""
     gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
     if gray.size == 0:
-        return []
+        return np.zeros(0)
     bg = float(np.median(gray))
-    content = (np.abs(gray.astype(np.int16) - bg) > _ICON_CONTRAST).mean(axis=1)
+    return (np.abs(gray.astype(np.int16) - bg) > _ICON_CONTRAST).mean(axis=1)
 
-    hit = [y for y in range(start, gray.shape[0]) if content[y] > _ICON_CONTENT_THRESHOLD]
+
+def _group_runs(hit: list[int]) -> list[tuple[int, int]]:
+    """把一串 y 归成连续的小段（间隔 ≤ 2 的算同一段）。"""
     blocks: list[tuple[int, int]] = []
     for y in hit:
         if blocks and y - blocks[-1][1] <= 2:
             blocks[-1] = (blocks[-1][0], y)
         else:
             blocks.append((y, y))
+    return blocks
+
+
+def _separator_bands(content: np.ndarray, *, start: int) -> list[tuple[int, int]]:
+    """找**行分隔线**：那种横贯整列的长横线。
+
+    为什么不用"图标块"来切行
+    ------------------------
+    图标块会跟**分隔线、表头文字、面板边缘粘成一整块**。实测抓到过
+    顶部 ``60~192`` 连成一片（132 行高），于是"第一个图标块"的中心是 126，
+    跟真正的第一个图标（206）差 80 —— 行距检查一看不对就 ``break``，
+    整个 14 行的列表只切出 **1 行**。
+
+    而分隔线是**整条都亮**（实测内容量 0.9），跟图标块（0.2~0.5）分得很开，
+    所以按"内容量 > :data:`_LINE_THRESHOLD`"就能干净地挑出来。
+    """
+    hit = [y for y in range(start, len(content)) if content[y] > _LINE_THRESHOLD]
+    return _group_runs(hit)
+
+
+def _icon_blocks(strip: np.ndarray, *, start: int) -> list[tuple[int, int]]:
+    """在图标列里找"内容块"，返回 ``[(y1, y2), ...]``（相对窗口顶）。"""
+    content = _content_profile(strip)
+    if content.size == 0:
+        return []
+    hit = [y for y in range(start, content.shape[0]) if content[y] > _ICON_CONTENT_THRESHOLD]
     # 太矮的是行间的分隔线，不是图标
-    return [(a, b) for a, b in blocks if b - a + 1 >= _ICON_MIN_HEIGHT]
+    return [(a, b) for a, b in _group_runs(hit) if b - a + 1 >= _ICON_MIN_HEIGHT]
+
+
+
+def _even_bands(
+    bands: list[tuple[int, int]], *, tolerance_ratio: float = 0.25,
+) -> list[tuple[int, int]]:
+    """从一堆"横线"里挑出**等距的那一串**（行分隔线），噪声段直接跳过。
+
+    实测分隔线会混进噪声：表头文字的笔画（12px 那种）、底栏的上边缘
+    （17px 高的块）都会被当成"横线"。所以不能要求"所有间隔都一样"
+    （那样一条噪声就整体作废，退回老路又是 1 行），
+    而是**每段都试做起点，贪心往后接**，最后取最长的那一串。
+    """
+    tops = [a for a, _ in bands]
+    if len(tops) < 2:
+        return []
+    gaps = [tops[i] - tops[i - 1] for i in range(1, len(tops))]
+    plausible = [g for g in gaps if 8 <= g <= 60]
+    if len(plausible) < 2:
+        return []
+    pitch = int(np.median(plausible))
+    if pitch < 8:
+        return []
+    tol = max(2.0, pitch * tolerance_ratio)
+
+    best: list[tuple[int, int]] = []
+    for start in range(len(bands)):
+        kept = [bands[start]]
+        expected = tops[start] + pitch
+        for band in bands[start + 1:]:
+            if band[0] < expected - tol:
+                continue                     # 太近 —— 是噪声，跳过
+            if abs(band[0] - expected) > tol:
+                break                        # 太远 —— 这一串断了
+            kept.append(band)
+            expected = band[0] + pitch
+        if len(kept) > len(best):
+            best = kept
+    return best
+
+
+def _rows_from_separators(
+    strip: np.ndarray,
+    window: UiWindow,
+    *,
+    start_hint: int,
+    pitch_tolerance: float,
+) -> list[ScanRow]:
+    """按**行分隔线**切行。认不出规律就返回空列表，让调用方走图标块那条老路。"""
+    content = _content_profile(strip)
+    if content.size == 0:
+        return []
+    bands = _even_bands(
+        _separator_bands(content, start=max(0, start_hint)),
+        tolerance_ratio=pitch_tolerance,
+    )
+    if len(bands) < 3:
+        return []
+    tops = [a for a, _ in bands]
+    pitch = tops[1] - tops[0]
+
+    spans: list[tuple[int, int]] = []
+    # 首行的**上边界**常常被表头文字盖住、认不出来（实测第一行只找到下边界）。
+    # 上面还有一行距的空间、而且那块里确实有东西，就把它补上。
+    if tops[0] - pitch >= start_hint:
+        above = content[tops[0] - pitch:tops[0]]
+        if above.size and float(above.max()) > _ICON_CONTENT_THRESHOLD:
+            spans.append((tops[0] - pitch, tops[0]))
+    spans.extend((tops[i], tops[i + 1]) for i in range(len(tops) - 1))
+    return [
+        ScanRow(index=i, top=window.y + top, bottom=window.y + bottom,
+                x1=window.x + 2, x2=window.right - 2)
+        for i, (top, bottom) in enumerate(spans)
+    ]
 
 
 def find_scan_rows(
@@ -191,6 +294,14 @@ def find_scan_rows(
 
     left, right = icon_strip
     strip = crop[:, max(0, left):min(crop.shape[1], right)]
+
+    # 先按**行分隔线**切（稳，见 :func:`_separator_bands`），认不出再退回图标块
+    by_line = _rows_from_separators(
+        strip, window, start_hint=start_hint, pitch_tolerance=pitch_tolerance
+    )
+    if by_line:
+        return by_line
+
     blocks = _icon_blocks(strip, start=max(0, start_hint))
     if not blocks:
         return []

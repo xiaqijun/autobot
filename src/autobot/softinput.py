@@ -1,34 +1,63 @@
 """软件输入：把鼠标消息直接投递到窗口（``PostMessage``）。
 
+🚫 **本项目不使用这条路径。**
+============================
+保留这个模块只为保留研究结论，**不要在正式流程里调用它**。两个原因：
+
+1. **它是纯软件消息注入，不产生任何 HID 硬件事件。**
+   而 JDKEY 硬件设备存在的意义就是产生真实 HID 事件。技术上有检测手段：
+   真实点击的 ``GetMessagePos()`` 与消息里的坐标一致，``PostMessage`` 送来的
+   不一致。游戏对比这两者就能识别。
+
+2. **实测它不可靠。** 同一套代码，有时能弹出右键菜单（有截图为证），
+   有时连续 8 次全部无效 —— 连左键选中都会失效。
+
+   ============================  ==========
+   时机                          左键选中行
+   ============================  ==========
+   刚跑完一轮实验（干净状态）    ✅（当时的结论）
+   后来又跑了一批实验之后         **0/8 全部失效**
+   ============================  ==========
+
+   "有时行有时不行"比"稳定不行"更糟 —— 在真机上会表现为**随机失效**，
+   而且不报任何错，只是"点了没反应"。
+
+**动作一律走硬件：置顶窗口 → 硬件鼠标 → 操作 → 撤销置顶**（见
+:func:`autobot.window.input_focus` 和 ``docs/verification.md`` §9）。
+
+---
+
+以下是原始研究记录，供将来参考。
+=================================
+
 ⚠️ 用之前必须知道的事
 =====================
 **这条路径不产生任何 HID 硬件事件。**
 
 JDKEY 硬件设备存在的意义，就是产生**真实的 HID 事件**（系统和游戏看来与真鼠标
-无异）。而 ``PostMessage`` 只是往窗口的消息队列里塞了一条消息 ——
-从"输入是不是人操作的真实设备发出的"这个角度看，它是**最容易被识破**的一种。
+无异）。而 ``PostMessage`` 只是往窗口的消息队列里塞了一条消息。
 
-那为什么还要它？因为硬件输入有个硬限制：
+那为什么还要研究它？因为硬件输入有个硬限制：
 
     Windows 的鼠标输入按 **z 序 + 前台状态**投递 ——
     硬件报文只会送到**光标下最顶层的窗口**。
     被遮挡的窗口，硬件点击**完全送不到**，而且不报任何错。
 
-``PostMessage`` 绕开 z 序，能操作**被遮挡**的窗口。实测（见
-``docs/verification.md`` §9.6）：
+``PostMessage`` 能绕开 z 序（曾经实测有效，并拍到了真的跃迁菜单）。
 
-  · EVE 的 UI 确实吃 ``WM_`` 鼠标消息
-  · 用的是消息里的 ``lParam``（**客户区坐标**），**与真实光标位置无关**
-  · 左键、右键都有效，右键能弹出真正的游戏菜单
+研究结论（有价值的几条，即使不用这条路也该知道）
+------------------------------------------------
 
-检测风险
---------
-真实点击的 ``GetMessagePos()`` 与消息里的坐标一致；``PostMessage`` 送来的消息，
-``GetMessagePos()`` 会返回光标真实位置（通常在别处）。游戏对比这两者即可识别。
-EVE 目前没有这么做（否则实验不会成功），但这是改几行代码就能加的。
+· **EVE 的 UI 吃 ``WM_`` 鼠标消息**，用的是消息里的 ``lParam``（客户区坐标），
+  **与真实光标位置无关**。判别方法：把光标放到第 8 行、消息里写第 2 行 ——
+  选中了第 2 行。
 
-**取舍建议**：读取用 WGC（零风险）；动作默认走硬件 + 置顶，
-本模块留给高频或需要精确定位、且能接受风险的场景。
+· **右键必须补一条 ``WM_CONTEXTMENU``**。真实右键的这条消息是
+  ``DefWindowProc`` 合成出来的，而 ``PostMessage`` 绕过了它。不补的话菜单不会出现。
+
+· **游戏内菜单是模态的**：只要它还开着，后面所有点击都会被它吃掉，
+  **不报任何错**。实测吃过一次大亏：一个菜单没关掉，之后连续十几个实验
+  全部"失败"，一度误判成"消息送法不对"。用 :func:`close_menu` 发 Escape 关它。
 """
 
 from __future__ import annotations
@@ -60,6 +89,10 @@ WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
 WM_MBUTTONDOWN = 0x0207
 WM_MBUTTONUP = 0x0208
+WM_CONTEXTMENU = 0x007B
+WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
+VK_ESCAPE = 0x1B
 MK_LBUTTON, MK_RBUTTON, MK_MBUTTON = 0x0001, 0x0002, 0x0010
 
 _LEFT = ("left", WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON)
@@ -113,6 +146,7 @@ def post_click(
     button: str = "left",
     hold: float = 0.09,
     warmup: bool = True,
+    context_menu: bool = True,
 ) -> None:
     """在**客户区坐标** ``(x, y)`` 处投递一次点击。
 
@@ -120,6 +154,24 @@ def post_click(
     :param warmup: 先补一条 ``WM_MOUSEMOVE``。实测有用 ——
         不带它整窗变化 6.49，带上 15.16（对照组硬件右键是 14.10）。
         很多界面要"鼠标先到位"才认这次点击。
+    :param context_menu: **右键时补一条 ``WM_CONTEXTMENU``**，默认开。
+
+        .. important::
+           这条**不能省**。真实的右键，``DefWindowProc`` 会在 ``WM_RBUTTONUP``
+           之后**合成**一条 ``WM_CONTEXTMENU``；而 ``PostMessage`` 是直接把消息
+           塞给窗口过程，**绕过了 ``DefWindowProc``**，所以得自己补。
+
+           实测（同一个右键，只差这一条）：
+
+           ====================  ==========
+           送法                  整窗像素变化
+           ====================  ==========
+           只发 RBUTTONDOWN/UP   **0.07**（什么都没发生）
+           补上 WM_CONTEXTMENU   **15.18**（弹出菜单）
+           置顶 + 硬件右键        15.15（对照组）
+           ====================  ==========
+
+           典型的"静默无效"—— 不报错，只是菜单不出现。
 
     .. note::
        **不移动真实光标**，也不改变窗口 z 序。
@@ -135,6 +187,10 @@ def post_click(
     post_mouse(hwnd, down, flag, lp)
     time.sleep(hold)
     post_mouse(hwnd, up, 0, lp)
+    if button == "right" and context_menu:
+        time.sleep(0.04)
+        # wParam 按约定是"右键点在哪个窗口上"
+        post_mouse(hwnd, WM_CONTEXTMENU, hwnd, lp)
 
 
 def click_frame(
@@ -164,3 +220,25 @@ def click_frame(
 def right_click_frame(client: EveClient, frame_x: int, frame_y: int, **kw) -> None:
     """在画面坐标处投递右键点击（弹菜单用）。"""
     click_frame(client, frame_x, frame_y, button="right", **kw)
+
+
+def close_menu(hwnd: int, *, wait: float = 0.4) -> None:
+    """关掉可能弹出的游戏内菜单（按 Escape）。
+
+    .. important::
+       **这个不能省。** 游戏内的右键菜单是**模态**的：只要它还开着，
+       后面所有的点击都会被它吃掉，而**不会报任何错** —— 表现为"点了没反应"。
+
+       实测吃过一次大亏：一次右键的菜单没关掉，之后连续十几个实验全部
+       "失败"，一度以为是消息送法不对，最后抓图才发现屏幕上一直开着个菜单。
+
+       所以**每次弹菜单、点完菜单项之后，都要调一次这个**。
+
+    .. note::
+       用键盘消息而不是 ``WM_CANCELMODE``：菜单是游戏自己画的，
+       不是 Win32 菜单，系统那套取消机制对它无效。
+    """
+    post_mouse(hwnd, WM_KEYDOWN, VK_ESCAPE, 0)
+    time.sleep(0.05)
+    post_mouse(hwnd, WM_KEYUP, VK_ESCAPE, 0)
+    time.sleep(wait)

@@ -15,6 +15,7 @@ from autobot.softinput import (
     MK_LBUTTON,
     MK_MBUTTON,
     MK_RBUTTON,
+    WM_CONTEXTMENU,
     WM_LBUTTONDOWN,
     WM_LBUTTONUP,
     WM_MBUTTONDOWN,
@@ -163,4 +164,68 @@ def test_post_click_right_uses_right_messages() -> None:
     finally:
         si._user32.PostMessageW = original  # type: ignore[assignment]
 
+    assert [m for m, _, _ in sent] == [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
+
+
+def test_right_click_appends_context_menu() -> None:
+    """**关键一条**：右键必须补 ``WM_CONTEXTMENU``。
+
+    ``PostMessage`` 绕过了 ``DefWindowProc``，而真实右键的 ``WM_CONTEXTMENU``
+    正是 ``DefWindowProc`` 合成出来的。不补的话菜单根本不会出现 ——
+    实测整窗变化 0.07（什么都没发生）vs 补上 15.18（弹出菜单）。
+    """
+    sent: list[tuple[int, int, int]] = []
+    original = ctypes.WinDLL("user32").PostMessageW
+    import autobot.softinput as si
+
+    def fake(hwnd, msg, wp, lp):
+        sent.append((msg, wp, lp))
+        return True
+
+    si._user32.PostMessageW = fake  # type: ignore[assignment]
+    try:
+        post_click(0xABC, 10, 20, button="right", warmup=False, hold=0.0)
+    finally:
+        si._user32.PostMessageW = original  # type: ignore[assignment]
+
+    msg, wparam, lparam = sent[-1]
+    assert msg == WM_CONTEXTMENU
+    assert wparam == 0xABC, "wParam 按约定是右键点所在的窗口"
+    assert lparam == pack_lparam(10, 20)
+
+
+def test_right_click_context_menu_can_be_disabled() -> None:
+    sent: list[tuple[int, int, int]] = []
+    original = ctypes.WinDLL("user32").PostMessageW
+    import autobot.softinput as si
+
+    def fake(hwnd, msg, wp, lp):
+        sent.append((msg, wp, lp))
+        return True
+
+    si._user32.PostMessageW = fake  # type: ignore[assignment]
+    try:
+        post_click(1234, 1, 2, button="right", context_menu=False, warmup=False, hold=0.0)
+    finally:
+        si._user32.PostMessageW = original  # type: ignore[assignment]
+
     assert [m for m, _, _ in sent] == [WM_RBUTTONDOWN, WM_RBUTTONUP]
+
+
+def test_left_click_never_sends_context_menu() -> None:
+    """左键不该带上下文菜单消息 —— 那会让普通点击弹出菜单。"""
+    sent: list[tuple[int, int, int]] = []
+    original = ctypes.WinDLL("user32").PostMessageW
+    import autobot.softinput as si
+
+    def fake(hwnd, msg, wp, lp):
+        sent.append((msg, wp, lp))
+        return True
+
+    si._user32.PostMessageW = fake  # type: ignore[assignment]
+    try:
+        post_click(1234, 1, 2, button="left", warmup=False, hold=0.0)
+    finally:
+        si._user32.PostMessageW = original  # type: ignore[assignment]
+
+    assert WM_CONTEXTMENU not in [m for m, _, _ in sent]

@@ -78,12 +78,26 @@ BLUE_MIN_B = 24
 """偏蓝像素的蓝通道下限 —— 总览背景是 ``RGB(12,12,12)``，比它亮一点才算底纹。"""
 
 
-def blue_tint(img, region):
-    """``region`` 里"偏蓝底纹"的像素（布尔矩阵）+ 实际用的区域。
+LOCAL_REGION = (50, 330, 250, 700)
+"""本地(Local)名单的区域 —— 屏幕**左侧**那一栏，标题「本地 (N)」下面。
 
-    判据刻意做得**很宽**：只要蓝通道压过红、绿一点就算 —— 因为友军那一行是
-    **底色**，实测里它可能很暗（不是说好了一个固定的蓝值）。而总览背景是
-    纯灰的 ``RGB(12,12,12)``（红绿蓝三通道相等），所以"略偏蓝"就已经是信号了。
+实测（2026-10-15，1920x1032）：本地名单从 y≈370 起，每行约 16px，
+x 从 60 到 230 左右。上下都留了余量，免得界面挪一点就框空。
+"""
+
+RED_MIN_R = 24
+"""偏红像素的红通道下限（和 :data:`BLUE_MIN_B` 对称）。"""
+
+
+def tint_of(img, region, kind: str = "blue"):
+    """``region`` 里"偏蓝"或"偏红"的像素（布尔矩阵）+ 实际用的区域。
+
+    判据刻意做得**很宽**：只要目标通道压过另外两个一点就算。因为这些标记是
+    **整行的底纹**（不是文字），而且可能很暗；而列表背景是纯灰的
+    ``RGB(12,12,12)``（三通道相等），所以"略偏色"就已经是信号了。
+
+    :param kind: ``"blue"`` = 友军（总览里蓝色底纹的行）；
+                 ``"red"`` = 敌人（本地名单里红色底纹的行）。
     """
     x1, y1, x2, y2 = region
     h, w = img.shape[:2]
@@ -93,8 +107,16 @@ def blue_tint(img, region):
     if roi.size == 0:
         return np.zeros((0, 0), dtype=bool), (x1, y1, x2, y2)
     b, g, r = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
-    tint = (b - r > 8) & (b - g > 4) & (b > BLUE_MIN_B)
+    if kind == "red":
+        tint = (r - b > 8) & (r - g > 4) & (r > RED_MIN_R)
+    else:
+        tint = (b - r > 8) & (b - g > 4) & (b > BLUE_MIN_B)
     return tint, (x1, y1, x2, y2)
+
+
+def blue_tint(img, region):
+    """``region`` 里"偏蓝底纹"的像素（友军）。保留旧名字，等价于 ``tint_of(..., 'blue')``。"""
+    return tint_of(img, region, "blue")
 
 
 def blue_rows(tint, offset_y: int, region_w: int, *, gap: int = 2):
@@ -135,9 +157,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="看总览里有没有友军（按蓝色底纹认）")
     ap.add_argument("--region", type=parse_region, default=DEFAULT_REGION,
                     help=f"判定区域 x1,y1,x2,y2（默认 {DEFAULT_REGION}）")
+    ap.add_argument("--enemy", action="store_true",
+                    help="改查**本地名单里的敌人**（偏红底纹），区域自动换成 Local")
     ap.add_argument("--calibrate", action="store_true",
-                    help="标定：把每一行的偏蓝占比打出来，方便看阈值合不合适")
+                    help="标定：把每一行的偏色占比打出来，方便看阈值合不合适")
     args = ap.parse_args()
+    if args.enemy and args.region == DEFAULT_REGION:
+        args.region = LOCAL_REGION          # 没显式给 --region 就按用途挑区域
+    kind = "red" if args.enemy else "blue"
+    what = "敌人（本地名单）" if args.enemy else "友军（总览）"
 
     clients = find_eve_clients()
     if not clients:
@@ -157,12 +185,12 @@ def main() -> int:
         time.sleep(0.5)
         img = grab_frame(client).image
 
-    tint, (x1, y1, x2, y2) = blue_tint(img, args.region)
+    tint, (x1, y1, x2, y2) = tint_of(img, args.region, kind)
     rows = blue_rows(tint, y1, x2 - x1)
     frac = tint.mean(axis=1) if tint.size else np.zeros(0)
 
     print(f"区域 ({x1},{y1})-({x2},{y2})  {x2 - x1}x{y2 - y1}")
-    print(f"  偏蓝像素 {int(tint.sum())} 个（{100 * tint.mean() if tint.size else 0:.2f}%）"
+    print(f"  偏色像素 {int(tint.sum())} 个（{100 * tint.mean() if tint.size else 0:.2f}%）"
           f"   整行阈值：占比 >= {MIN_ROW_FRAC:.0%} 且连续 >= {MIN_ROW_LINES} 条线")
 
     if args.calibrate:
@@ -170,7 +198,7 @@ def main() -> int:
             print("  ⚠️ 区域是空的 —— 框错了")
         else:
             top = sorted(range(len(frac)), key=lambda i: -frac[i])[:8]
-            print("  偏蓝占比最高的 8 条扫描线：")
+            print("  偏色占比最高的 8 条扫描线：")
             for i in top:
                 if frac[i] <= 0:
                     break
@@ -183,19 +211,19 @@ def main() -> int:
             print("    · 全是 0 —— 总览上确实没有友军（或者你在站里，总览是空的）")
         print()
         if rows:
-            print(f"  → 判定：有友军 ✅（{len(rows)} 条蓝色底纹的行）")
+            print(f"  → 判定：有{what} ✅（{len(rows)} 条偏色底纹的行）")
             for a, b, f in rows:
                 print(f"      y {a}~{b}（{b - a + 1} 条线，最宽占比 {f:.0%}）")
             return 0
-        print("  → 判定：没有友军")
+        print(f"  → 判定：没有{what}")
         return 2
 
     if rows:
-        print(f"  → 有友军 ✅（{len(rows)} 条蓝色底纹的行）")
+        print(f"  → 有{what} ✅（{len(rows)} 条偏色底纹的行）")
         for a, b, f in rows:
             print(f"      y {a}~{b}（{b - a + 1} 条线，最宽占比 {f:.0%}）")
         return 0
-    print("  → 没有友军")
+    print(f"  → 没有{what}")
     return 2
 
 

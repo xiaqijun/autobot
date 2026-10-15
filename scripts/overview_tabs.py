@@ -200,14 +200,14 @@ def main() -> int:
             # （实测有 1/7 的概率某一次点击不生效：存下来的标题跟上一页一样。
             #   自检能抓到，但那时候已经晚了 —— 不如当场重试。）
             sig = None
-            for attempt in range(1, 5):
-                # **重试要挪位置。** 分段边界会随渲染小幅漂移 —— 实测有整段
-                # 偏掉 20 多个像素的时候，于是"段中心"落进了两个标签中间的缝，
-                # 点下去什么都不会发生（连着 3 次都撞同一个签名就是这个原因）。
-                nudge = (0, -8, 8, -16)[min(attempt - 1, 3)]
+            # **扫描，不要算中心。** 实测：标签的**可点区域跟文字范围不是一回事** ——
+            # 同一段文字 (1504~1548) 上，x=1510 点得动、1520~1548 全都点不动。
+            # 所以"算出段中心再点"这条思路本身就不成立，得**扫过去**，
+            # 哪个位置真的切了页就用哪个（判据是标题掩膜变了）。
+            nudges = (0, -8, 8, -16, 16, -24, 24, -32, 32, -40, 40)
+            for attempt, nudge in enumerate(nudges, 1):
                 tx = cx + nudge
-                print(f"  [{i}] 第 {attempt} 次点 ({tx},{cy})"
-                      + (f"  （挪 {nudge:+d}）" if nudge else "") + " …")
+                print(f"  [{i}] 试 ({tx},{cy})" + (f" 挪{nudge:+d}" if nudge else "") + " …")
                 with input_focus(client.hwnd):
                     human_move_to(km, tx, cy, tolerance=5, rng=rng)
                     human_click(km, rng=rng)

@@ -3,73 +3,58 @@
   "max_ratio": 0.75,
   "kinds": [
     {
-      "label": "废弃老巢",
-      "file": "废弃老巢.png",
-      "count": 0
-    },
-    {
-      "label": "废弃集会点",
-      "file": "废弃集会点.png",
-      "count": 0
-    },
-    {
       "label": "矿石",
       "file": "矿石.png",
       "count": 0
     },
     {
-      "label": "废弃老巢",
-      "file": "废弃老巢.png",
+      "label": "圣坛",
+      "file": "圣坛.png",
       "count": 0
     },
     {
-      "label": "废弃老巢",
-      "file": "废弃老巢.png",
+      "label": "圣坛",
+      "file": "圣坛.png",
       "count": 0
     },
     {
-      "label": "废弃老巢",
-      "file": "废弃老巢.png",
+      "label": "庇护所",
+      "file": "庇护所.png",
       "count": 0
     },
     {
-      "label": "遗弃营地",
-      "file": "遗弃营地.png",
+      "label": "庇护所",
+      "file": "庇护所.png",
       "count": 0
     },
     {
-      "label": "隐秘老巢",
-      "file": "隐秘老巢.png",
+      "label": "老巢",
+      "file": "老巢.png",
       "count": 0
     },
     {
-      "label": "隐秘老巢",
-      "file": "隐秘老巢.png",
+      "label": "老巢",
+      "file": "老巢.png",
       "count": 0
     },
     {
-      "label": "隐秘老巢",
-      "file": "隐秘老巢.png",
+      "label": "贼窝",
+      "file": "贼窝.png",
       "count": 0
     },
     {
-      "label": "隐秘贼窝",
-      "file": "隐秘贼窝.png",
+      "label": "贼窝",
+      "file": "贼窝.png",
       "count": 0
     },
     {
-      "label": "隐秘贼窝",
-      "file": "隐秘贼窝.png",
+      "label": "贼窝",
+      "file": "贼窝.png",
       "count": 0
     },
     {
-      "label": "隐秘集会点",
-      "file": "隐秘集会点.png",
-      "count": 0
-    },
-    {
-      "label": "隐秘集会点",
-      "file": "隐秘集会点.png",
+      "label": "贼窝",
+      "file": "贼窝.png",
       "count": 0
     }
   ]

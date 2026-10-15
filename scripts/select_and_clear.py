@@ -57,6 +57,10 @@ def main() -> int:
     ap.add_argument("--all-pages", action="store_true",
                     help="**逐页滚动选**。列表多于一屏时必须用它 —— "
                          "只选当前这屏就执行「清除其他结果」会把没看到的也清掉")
+    ap.add_argument("--clear-unknown", action="store_true",
+                    help="把「认不出类型」的行也清掉。默认是**保留** —— "
+                         "因为认不出可能是模板库缺了新类型，清掉就丢了。"
+                         "想要「只留指定的那种」，就加上它")
     args = ap.parse_args()
 
     clients = find_eve_clients()
@@ -76,10 +80,11 @@ def main() -> int:
     wants = [s.strip() for s in args.keep.split(",") if s.strip()]
 
     def matches(label: str) -> bool:
-        # 类型认不出（"?"）一律**保留** —— 宁可不刷，也不要误清掉一个
+        # 类型认不出（"?"）默认**保留** —— 宁可不刷，也不要误清掉一个
         # 可能是好点、只是模板库还没收录的异常。
+        # 想要"只留指定的那种"就加 --clear-unknown。
         if label == "?":
-            return True
+            return not args.clear_unknown
         return any(label == w or label.startswith(w) or w in label for w in wants)
 
     with input_focus(client.hwnd):

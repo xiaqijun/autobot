@@ -158,7 +158,7 @@ def crop_name(
     *,
     strip: tuple[int, int] = NAME_STRIP,
     half_height: int = 7,
-    search_margin: int = 6,
+    search_margin: int = 12,
 ) -> np.ndarray | None:
     """裁出一行的「名字」栏，**按文字自身的纵向中心对齐**。
 

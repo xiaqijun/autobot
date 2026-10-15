@@ -253,8 +253,9 @@ def select_across_pages(
         if not rows:
             break
 
-        # 用"这一屏认出来的类型序列"去重：滚不动的时候会反复读到同一屏，
-        # 不去重就会把同一批行重复 Ctrl+单击（浪费时间，也可能取消选中）
+        # 用"这一屏认出来的类型序列"去重：滚不动的时候会反复读到同一屏。
+        # **先去重再记账** —— 顺序反了的话最后一页会被重复算一次
+        # （实测「废弃老巢」明明只有 3 行却报了 6 个）。
         labels: list[str] = []
         spots: list[ScanRow] = []
         for row in rows:
@@ -263,14 +264,15 @@ def select_across_pages(
             labels.append(label)
             if want(label):
                 spots.append(row)
-                picked.append(label)
         key = tuple(labels)
         if key in seen:
             break                      # 内容没变 = 已经滚到底或滚不动了
         seen.add(key)
 
+        picked.extend(lab for lab, r in zip(labels, rows) if r in spots)
+
         if on_page is not None:
-            on_page(_page, [(r.index, lab, bool(lab == "?" or want(lab)))
+            on_page(_page, [(r.index, lab, bool(want(lab)))
                             for r, lab in zip(rows, labels)])
 
         if spots and not dry_run:

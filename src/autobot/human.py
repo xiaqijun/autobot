@@ -26,7 +26,7 @@ import math
 import random
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .jdkey import JDKeyDevice, Mode, Modifier, MouseButton
 
@@ -126,8 +126,15 @@ def plan_move(
     if dist < 1.0:
         return []
 
-    # 步数：距离越长步数越多，但设上下限，避免短距离只有两三步
+    # **快到位时要收手。** 距离越短，轨迹越该干净：
+
+    #   * 步数按距离收敛 —— 2px 的微调不该还走 6 步，那是在目标边上画圈
+    #   * 手抖按距离打折 —— "手不稳"是**长距离**才需要的观感；短距离上
+    #     同等的噪声会变成明显的抖动（实测反馈："接近目标时就不用太晃动"）
     steps = max(6, min(140, int(dist / 11) + 4))
+    if dist < 24:
+        steps = max(2, min(6, int(dist / 4) + 2))
+    tremor = p.tremor * min(1.0, dist / 48.0)
     # 单步不能超过 int8；留出余量给曲线峰值和抖动
     while steps < 400 and max(abs(dx), abs(dy)) / steps > 55:
         steps += 8
@@ -165,9 +172,9 @@ def plan_move(
     for i in range(1, steps + 1):
         sdx = pts[i][0] - pts[i - 1][0]
         sdy = pts[i][1] - pts[i - 1][1]
-        if p.tremor > 0:
-            sdx += rng.gauss(0.0, p.tremor)
-            sdy += rng.gauss(0.0, p.tremor)
+        if tremor > 0:
+            sdx += rng.gauss(0.0, tremor)
+            sdy += rng.gauss(0.0, tremor)
         # 把上一步的取整残差结转过来，避免逐步取整导致轨迹整体漂移
         isx = round(sdx + carry_x)
         isy = round(sdy + carry_y)
@@ -190,11 +197,17 @@ def human_move(
     *,
     profile: HumanProfile | None = None,
     rng: random.Random | None = None,
+    reaction: bool = True,
 ) -> None:
-    """以拟人轨迹做一次相对移动（开环，终点会有偏差）。"""
+    """以拟人轨迹做一次相对移动（开环，终点会有偏差）。
+
+    :param reaction: 起手要不要停顿"想一想"。**微调时关掉** ——
+        贴到目标前的最后一小段再停一下，看起来像卡住。
+    """
     rng = rng or random.Random()
     p = profile or _DEFAULT
-    time.sleep(rng.uniform(*p.reaction))
+    if reaction:
+        time.sleep(rng.uniform(*p.reaction))
     for sdx, sdy, gap in plan_move(dx, dy, p, rng):
         km.mouse(0, sdx, sdy)
         time.sleep(max(0.0, gap - 0.001))  # 减去报文本身的 ~1ms 开销
@@ -221,17 +234,26 @@ def human_move_to(
     rng = rng or random.Random()
 
     cx, cy = _cursor.position()
+    # **快到位时收手。** 最后一小段用"稳手"参数：弧线几乎归零、手抖打折、
+    # 不做过冲、也不再起手停顿 —— 真人贴到目标时就是一下稳稳靠上去的，
+    # 不会在目标边上还画弧、还抖、还停一下（实测反馈："接近目标时就不用
+    # 太晃动鼠标速度"）。
+    settle = replace(p, path_curvature=p.path_curvature * 0.25,
+                     tremor=p.tremor * 0.25, overshoot_prob=0.0)
     for _ in range(max_attempts):
         ex, ey = x - cx, y - cy
         err = max(abs(ex), abs(ey))
         if err <= tolerance:
             return err
-        # 过冲：有意冲过去一点，再回来
-        if err > tolerance * 2 and rng.random() < p.overshoot_prob:
+        closing = err <= tolerance * 3
+        prof = settle if closing else p
+        # 过冲：有意冲过去一点，再回来。**只在离得还远的时候做**
+        if not closing and err > tolerance * 2 and rng.random() < p.overshoot_prob:
             k = 1.0 + rng.uniform(*p.overshoot_ratio)
-            human_move(km, round(ex * k), round(ey * k), profile=p, rng=rng)
+            human_move(km, round(ex * k), round(ey * k), profile=prof, rng=rng)
         else:
-            human_move(km, ex, ey, profile=p, rng=rng)
+            human_move(km, ex, ey, profile=prof, rng=rng,
+                       reaction=not closing)
         time.sleep(rng.uniform(0.03, 0.09))
         cx, cy = _cursor.position()
     return max(abs(cx - x), abs(cy - y))

@@ -73,8 +73,8 @@ GAP = 10
 （一开始拍脑袋取 16，结果把相邻标签并成了组，7 个标签只切出 3 段。）
 """
 
-MATCH_TOL = 1200
-"""标题签名比对：平均每像素差小于它就认为"是这一页"。"""
+MATCH_TOL = 3.0
+"""标题签名比对：明显不同的像素占比小于它(%)就认为"是这一页"。"""
 
 
 def grab(client):
@@ -109,7 +109,19 @@ def title_sig(img):
 
 
 def sig_diff(a, b) -> float:
-    return float(np.abs(a.astype(int) - b.astype(int)).mean())
+    """两张标题剪影有多少**百分比**的像素明显不同。
+
+    .. important::
+       为什么不用"平均像素差"：标题是**深底 + 细字**，两页不同的标题平均
+       下来也就差几个单位 —— 跟"同一页"（实测差 1~26）**混在一起分不开**，
+       自检因此把 6 个页全报成了重复。
+
+       改成"**明显不同的像素占比**"就清楚了：
+         * 同一页：0.0%
+         * 换了页：几个百分点（标题文字不一样，那一块整块变）
+    """
+    d = np.abs(a.astype(int) - b.astype(int)).max(axis=2)
+    return 100.0 * float((d > 60).mean())
 
 
 def load_index() -> list[dict]:
@@ -186,6 +198,28 @@ def main() -> int:
 
         (TABS_DIR / "index.json").write_text(
             json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # ---- 自检：两次点击拿到**同一个标题签名** == 有一次没切成功 ----
+        #
+        # 这就是上一轮"标签 6 的签名读出来是「目标」"的来源 —— 那一次点击
+        # 没切过去，存下了上一页的签名。自动查一遍比事后肉眼看可靠。
+        import cv2
+        sigs = [cv2.imread(str(TABS_DIR / f"{e['i']:02d}.png")) for e in index]
+        dup = []
+        for a in range(len(sigs)):
+            for b in range(a + 1, len(sigs)):
+                if sig_diff(sigs[a], sigs[b]) < 1.0:
+                    dup.append((a, b))
+        print()
+        if dup:
+            print("⚠️ 有标签的标题签名**重复**（那一次点击多半没切成功）：")
+            for a, b in dup:
+                print(f"    [{a}] 和 [{b}] 的签名几乎一样")
+            print("    -> 重跑一次 --calibrate；还是重复就手动点一下那个标签再看看")
+        else:
+            print("✅ 自检通过：7 个标签的标题签名**两两都不同**"
+                  "（说明每次点击都真的切过去了）")
+
         print()
         print(f"✅ 标定完成，{len(index)} 个标签 -> {TABS_DIR/'index.json'}")
         print()
@@ -222,7 +256,7 @@ def main() -> int:
                 print("  （没有签名可比，点了就算）")
                 return 0
             d = sig_diff(got, want)
-            print(f"       标题签名差异 {d:.0f}（容差 {MATCH_TOL}）")
+            print(f"       标题签名差异 {d:.1f}%（容差 {MATCH_TOL}%）")
             if d <= MATCH_TOL:
                 print(f"  ✅ 已切到「{args.go}」")
                 return 0

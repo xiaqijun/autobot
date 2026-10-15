@@ -213,6 +213,33 @@ def human_move(
         time.sleep(max(0.0, gap - 0.001))  # 减去报文本身的 ~1ms 开销
 
 
+OVERSHOOT_MIN = 60.0
+"""误差小于它**不做过冲**（像素）。
+
+过冲是**动量**的体现：手甩出去才冲过头。几十像素内挪一下还冲，那不是人味，
+是抖 —— 而且冲完还得回来，白多一次微调。
+"""
+
+OVERSHOOT_FULL = 320.0
+"""误差大于它按**全额概率**做过冲（像素）。中间线性过渡。"""
+
+
+def _overshoot_chance(err: float, p: HumanProfile) -> float:
+    """过冲概率 —— **随距离上升**，短距离直接为 0。
+
+    :param err: 当前离目标还差多少像素（Chebyshev 距离，和调用方一致）。
+
+    实测反馈："看距离来进行过冲"。原来只判断"离得还远不远"（``err > tolerance*2``），
+    于是 12px 的微调也有 30% 概率"冲一下" —— 冲过去不到 1px 再拉回来，
+    观感纯是抖。现在：60px 以内不冲，320px 以上按全额概率，中间线性过渡。
+    幅度本来就是**比例**（``overshoot_ratio`` = 2%~8%），所以距离越远冲得越远 ✓。
+    """
+    if err <= OVERSHOOT_MIN:
+        return 0.0
+    t = min(1.0, (err - OVERSHOOT_MIN) / (OVERSHOOT_FULL - OVERSHOOT_MIN))
+    return p.overshoot_prob * t
+
+
 def human_move_to(
     km: JDKeyDevice,
     x: int,
@@ -247,8 +274,9 @@ def human_move_to(
             return err
         closing = err <= tolerance * 3
         prof = settle if closing else p
-        # 过冲：有意冲过去一点，再回来。**只在离得还远的时候做**
-        if not closing and err > tolerance * 2 and rng.random() < p.overshoot_prob:
+        # 过冲：有意冲过去一点，再回来。**概率与幅度都看距离** —— 见
+        # :func:`_overshoot_chance`：60px 以内不冲，越远越可能冲、也冲得越远。
+        if not closing and rng.random() < _overshoot_chance(err, p):
             k = 1.0 + rng.uniform(*p.overshoot_ratio)
             human_move(km, round(ex * k), round(ey * k), profile=prof, rng=rng)
         else:

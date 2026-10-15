@@ -54,6 +54,12 @@ from .ui import (
     WindowFinder,
     derive_anchor,
 )
+from .softinput import (
+    click_frame,
+    client_point,
+    post_click,
+    right_click_frame,
+)
 
 __version__ = "0.1.0"
 

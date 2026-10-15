@@ -290,20 +290,20 @@ WGC 在这方面的表现是**所有方案里最干净的**：
 | 模块 | 行数 | 职责 |
 | --- | --- | --- |
 | `jdkey.py` | 523 | 设备驱动核心、报文构造、`move_to` 闭环 |
+| `logs.py` | 507 | EVE 日志尾随与解析（游戏日志 / 聊天日志） |
 | `window.py` | 358 | 客户端识别、几何、**坐标换算**、遮挡分析 |
 | `human.py` | 242 | 拟人轨迹规划、速度画像 |
 | `cli.py` | 222 | 命令行工具 |
 | `screengrab.py` | 178 | WGC 按窗口抓屏，后台抓 + 零等待取帧 |
 | `cursor.py` | 48 | 指针位置读写 |
 
-测试：`tests/` 下 4 个文件、**120 个用例**（119 passed + 1 skipped，跑在无 EVE 的机器上时跳过）。
+测试：`tests/` 下 5 个文件、**159 个用例**（158 passed + 1 skipped，无 EVE 运行时跳过）。
 
 ### 待建
 
 | 模块 | 职责 |
 | --- | --- |
 | `vision.py` | 模板匹配、区域搜索、金字塔加速、Canny 边缘匹配 |
-| `logs.py` | EVE 日志尾随与解析（`GameLogs` / `Chatlogs`） |
 | `session.py` | 单客户端会话封装（前台/后台状态机） |
 | `config.py` | 配置模型（TOML + dataclasses） |
 | `runner.py` | 多客户端调度器 |

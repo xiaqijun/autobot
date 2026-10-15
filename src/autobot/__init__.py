@@ -33,6 +33,13 @@ from .window import (
     find_eve_clients,
     find_occluders,
 )
+from .logs import (
+    ChatLogWatcher,
+    ChatMessage,
+    GameLogEntry,
+    GameLogWatcher,
+    default_log_dir,
+)
 
 __version__ = "0.1.0"
 
@@ -60,5 +67,10 @@ __all__ = [
     "find_eve_clients",
     "find_client",
     "find_occluders",
+    "GameLogWatcher",
+    "GameLogEntry",
+    "ChatLogWatcher",
+    "ChatMessage",
+    "default_log_dir",
     "__version__",
 ]

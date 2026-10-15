@@ -13,6 +13,7 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pillow" },
     { name = "uiautomation" },
+    { name = "zbl" },
 ]
 
 [package.dev-dependencies]
@@ -28,6 +29,7 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = ">=5.0.0.93" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "uiautomation", specifier = ">=2.0.29" },
+    { name = "zbl", specifier = ">=0.7.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -348,4 +350,16 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/bc/23/8238b5cb73e54c3618ce4d443c1830a2749264a0d61a9b61637096b8dc7a/uiautomation-2.0.29.tar.gz", hash = "sha256:3c169112043ce21065aead1d79c3baebdafc9cf03bd24ded02b2db11d423d88d", size = 203970, upload-time = "2025-08-05T05:14:41.194Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b0/27/b9c4b33b4129805fa2c437fa13da06c71e74213ae46da098d194d89834fe/uiautomation-2.0.29-py3-none-any.whl", hash = "sha256:5dd51c9e77e70470142a13d903be67f256c445e7cf20b47ada0ece2bdaff9f32", size = 198985, upload-time = "2025-08-05T05:14:39.552Z" },
+]
+
+[[package]]
+name = "zbl"
+version = "0.7.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/e5/b672e7ec482e427ebc21e546a45c1f1a9b8512bde7d9e8c701195f93a680/zbl-0.7.1-cp312-cp312-win_amd64.whl", hash = "sha256:fca35badbd1c509f809b1cf84178c9758cb727138d9ca2528b70adb3934a5b1d", size = 182895, upload-time = "2025-10-02T19:29:32.386Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/61/e711bd8f9a22998acb1254e81ac16150a7aabb5fd3a1f49a3e40f2f85147/zbl-0.7.1-cp313-cp313-win_amd64.whl", hash = "sha256:a176d10c132917d2921869c11121074883987bfefceffca02af3bb53e92d9e0b", size = 182796, upload-time = "2025-10-02T19:29:33.302Z" },
 ]

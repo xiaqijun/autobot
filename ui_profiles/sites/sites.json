@@ -1,50 +1,36 @@
 {
-  "threshold": 12.0,
+  "max_diff": 28.0,
+  "max_ratio": 0.75,
   "kinds": [
     {
-      "label": "未命名1",
-      "file": "未命名1.png",
+      "label": "矿石",
+      "file": "矿石.png",
       "count": 1
     },
     {
-      "label": "未命名2",
-      "file": "未命名2.png",
-      "count": 1
-    },
-    {
-      "label": "未命名3",
-      "file": "未命名3.png",
-      "count": 1
-    },
-    {
-      "label": "未命名4",
-      "file": "未命名4.png",
-      "count": 1
-    },
-    {
-      "label": "未命名5",
-      "file": "未命名5.png",
-      "count": 1
-    },
-    {
-      "label": "未命名6",
-      "file": "未命名6.png",
+      "label": "圣坛",
+      "file": "圣坛.png",
       "count": 2
     },
     {
-      "label": "未命名7",
-      "file": "未命名7.png",
+      "label": "庇护所",
+      "file": "庇护所.png",
+      "count": 2
+    },
+    {
+      "label": "老巢",
+      "file": "老巢.png",
+      "count": 2
+    },
+    {
+      "label": "贼窝",
+      "file": "贼窝.png",
       "count": 4
     },
     {
-      "label": "未命名8",
-      "file": "未命名8.png",
+      "label": "避难所",
+      "file": "避难所.png",
       "count": 2
-    },
-    {
-      "label": "未命名9",
-      "file": "未命名9.png",
-      "count": 1
     }
   ]
 }

@@ -17,9 +17,11 @@ import pytest
 from autobot.scanner import (
     DEFAULT_FIRST_ROW_HINT,
     ScanRow,
+    ScrollState,
     annotate_rows,
     find_scan_rows,
     pick_rows,
+    read_scrollbar,
 )
 from autobot.ui import UiWindow
 
@@ -45,8 +47,9 @@ def synth_window(rows: int = 14, *, extra_bottom_bar: bool = True) -> np.ndarray
     for _ in range(rows):
         # 图标：一块亮的方块（合成图里不必画成菱形）
         img[y:y + ICON_H, ICON_X0:ICON_X1] = (60, 200, 90)
-        # 行间分隔线
-        img[y + ICON_H:y + ICON_H + SEP_H, 4:w - 4] = (48, 48, 48)
+        # 行间分隔线。**不能画到最右边** —— 真实窗口里分隔线不会伸进滚动条那一列，
+        # 画过去的话会被 read_scrollbar 当成"有滚动条"。
+        img[y + ICON_H:y + ICON_H + SEP_H, 4:w - 24] = (48, 48, 48)
         y += PITCH
 
     if extra_bottom_bar:
@@ -176,6 +179,100 @@ def test_annotate_does_not_modify_original() -> None:
 def test_annotate_with_no_rows_is_fine() -> None:
     img = np.full((100, 100, 3), 10, np.uint8)
     assert annotate_rows(img, []).shape == img.shape
+
+
+# ---------------------------------------------------------------- 滚动条
+
+
+def synth_scrollbar(img: np.ndarray, win: UiWindow, rows: list[ScanRow],                    *, thumb_top: int, thumb_len: int, bright: int = 92,
+                    dark: int = 23) -> np.ndarray:
+    """在窗口右侧画一条滚动条（滑块亮、轨道暗）。"""
+    out = img.copy()
+    x0 = win.right - 13
+    x1 = win.right - 11
+    y0 = rows[0].top
+    y1 = rows[-1].bottom
+    out[y0:y1, x0:x1] = dark
+    out[thumb_top:thumb_top + thumb_len, x0:x1] = bright
+    return out
+
+
+def test_scroll_state_ratios() -> None:
+    st = ScrollState(thumb_top=100, thumb_bottom=200, track_top=100, track_bottom=500)
+    assert st.thumb_len == 100
+    assert st.track_len == 400
+    assert st.visible_ratio == pytest.approx(0.25)
+    assert st.estimated_total == pytest.approx(4.0)
+
+
+def test_scroll_state_top_and_bottom_flags() -> None:
+    at_top = ScrollState(100, 200, 100, 500)
+    assert at_top.at_top and not at_top.at_bottom
+    at_bottom = ScrollState(400, 500, 100, 500)
+    assert at_bottom.at_bottom and not at_top.at_bottom
+    middle = ScrollState(250, 350, 100, 500)
+    assert not middle.at_top and not middle.at_bottom
+
+
+def test_scroll_state_scrollable_flag() -> None:
+    """滑块几乎占满轨道 = 一屏装得下，不需要滚。"""
+    assert ScrollState(100, 500, 100, 500).scrollable is False
+    assert ScrollState(100, 300, 100, 500).scrollable is True
+
+
+def test_scroll_state_empty_track_is_safe() -> None:
+    st = ScrollState(10, 10, 10, 10)
+    assert st.visible_ratio == 1.0
+    assert st.scrollable is False
+
+
+def test_read_scrollbar_finds_the_thumb() -> None:
+    img = full_frame(synth_window(rows=14))
+    rows = find_scan_rows(img, WIN)
+    marked = synth_scrollbar(img, WIN, rows, thumb_top=rows[0].top + 3, thumb_len=100)
+    st = read_scrollbar(marked, WIN, rows)
+    assert st is not None
+    assert st.thumb_len == pytest.approx(100, abs=4)
+    assert st.at_top
+
+
+def test_read_scrollbar_detects_bottom() -> None:
+    """滑块贴到轨道下缘 = 列表见底了。这是"还要不要继续滚"的判据。"""
+    img = full_frame(synth_window(rows=14))
+    rows = find_scan_rows(img, WIN)
+    last_bottom = rows[-1].bottom
+    marked = synth_scrollbar(img, WIN, rows, thumb_top=last_bottom - 100, thumb_len=100)
+    st = read_scrollbar(marked, WIN, rows)
+    assert st is not None
+    assert st.at_bottom
+    assert not st.at_top
+
+
+def test_read_scrollbar_none_when_no_scrollbar() -> None:
+    """整列没变化就说明没有滚动条，别硬报一个。"""
+    img = full_frame(synth_window(rows=14))
+    rows = find_scan_rows(img, WIN)
+    assert read_scrollbar(img, WIN, rows) is None
+
+
+def test_read_scrollbar_none_without_rows() -> None:
+    img = full_frame(synth_window(rows=14))
+    assert read_scrollbar(img, WIN, []) is None
+
+
+def test_read_scrollbar_estimates_total() -> None:
+    """滑块占 36% 时，总行数应当是可见行数除以 0.36。
+
+    实测探针扫描器就是 36%（14 行可见 -> 约 38 行）。
+    """
+    img = full_frame(synth_window(rows=14))
+    rows = find_scan_rows(img, WIN)
+    track = rows[-1].bottom - rows[0].top
+    thumb = int(track * 0.36)
+    marked = synth_scrollbar(img, WIN, rows, thumb_top=rows[0].top, thumb_len=thumb)
+    st = read_scrollbar(marked, WIN, rows)
+    assert st is not None
+    assert len(rows) / st.visible_ratio == pytest.approx(14 / 0.36, rel=0.08)
 
 
 # ---------------------------------------------------------------- 挑选

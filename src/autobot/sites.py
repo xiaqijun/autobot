@@ -74,6 +74,33 @@ _MAX_RATIO = 0.75
 "认对了"还是"认成隔壁了"。而各类的 最像/第二像 比值都远小于 0.75。
 """
 
+_CLUSTER_DIFF = 8.0
+"""**建库**时判定"和已有的某一类算同一类"的绝对差异上限。
+
+和 :data:`_MAX_DIFF` 不是一回事，两者用途不同：
+
+· 归类（已有模板库，选最像的）：用 :data:`_MAX_DIFF` + :data:`_MAX_RATIO`
+· 建库（还没有模板，问"这算不算同一类"）：用本值
+
+本值必须卡在**类内最大**和**类间最小**之间。实测：
+
+    类内（正常行）0.0~0.2
+    类内（淡出的末行）17.0        <- 见下
+    类间最小 17.8（庇护所 vs 避难所）
+
+也就是说"暗行 17.0"和"最像的两个不同类 17.8"只差 0.8，
+**光靠一个绝对阈值分不开**。所以 :meth:`SiteLibrary.cluster` 会先把
+**明显偏暗的行**排除掉再聚类（它们多半是列表底部淡出的那些），
+归类阶段再让它们按 argmin 归队。
+"""
+
+_BRIGHT_TOLERANCE = 0.9
+"""建库时，裁片平均亮度低于中位数的这个比例就当成"淡出的一行"，不参与聚类。
+
+实测列表底部淡出的那行灰度均值 77.7，其余行 88.7~91.7 —— 只低约 13%，
+所以容差放到 0.9 才抓得住。而**正常行之间的差异只有 3%**，0.9 不会误伤。
+"""
+
 
 def text_box(cell: np.ndarray, *, contrast: int = 25) -> tuple[int, int, int, int]:
     """在名字栏小图里找出文字的紧外框 ``(x1, y1, x2, y2)``，找不到返回全零。
@@ -215,10 +242,12 @@ class SiteLibrary:
                 ...   # 这一行是圣坛
     """
 
-    def __init__(self, *, max_diff: float = _MAX_DIFF, max_ratio: float = _MAX_RATIO) -> None:
+    def __init__(self, *, max_diff: float = _MAX_DIFF, max_ratio: float = _MAX_RATIO,
+                 cluster_diff: float = _CLUSTER_DIFF) -> None:
         self.kinds: list[SiteKind] = []
         self.max_diff = max_diff
         self.max_ratio = max_ratio
+        self.cluster_diff = cluster_diff
 
     # ---- 建库 ----
 
@@ -259,18 +288,45 @@ class SiteLibrary:
     def cluster(self, items: list[np.ndarray], *, labels: list[str] | None = None) -> None:
         """把一批名字图聚成若干类。每一类留一个代表当模板。
 
-        用**贪心**：逐张和已有类比，差异在 ``max_diff`` 以内且领先明显就并入，
+        用**贪心 + 绝对阈值**：逐张和已有的类比，差异在 ``cluster_diff`` 以内就并入，
         否则新建一类。
+
+        .. important::
+           **明显偏暗的行会被跳过。** 它们多半是列表底部淡出的那几行 ——
+           实测那种行和自己那一类的差异高达 17.0，而最像的两个**不同**类之间
+           才差 17.8，两者只隔 0.8，**用绝对阈值根本分不开**。
+           所以建库时不拿它们当样本（否则会凭空多出一类，甚至把两类粘起来），
+           归类阶段再让它们按 argmin 归队（那条路已验证 0 错判）。
+
+           跳过的行会被标在 ``skipped`` 里，调用方可以提示"这几行没参与建库"。
 
         :param labels: 每个类的名字。给不够时用 ``未命名1``、``未命名2``……
         """
         self.kinds.clear()
-        for img in items:
-            hit = self.classify(img)
-            if hit is None:
+        self.skipped: list[int] = []
+        if not items:
+            return
+
+        means = [float(np.asarray(
+            cv2.cvtColor(x, cv2.COLOR_BGR2GRAY) if x.ndim == 3 else x
+        ).mean()) for x in items]
+        median = float(np.median(means))
+        cutoff = median * _BRIGHT_TOLERANCE
+
+        for i, img in enumerate(items):
+            if means[i] < cutoff:
+                self.skipped.append(i)
+                continue
+            best: tuple[float, SiteKind] | None = None
+            for kind in self.kinds:
+                d = difference(img, kind.template)
+                if d <= self.cluster_diff and (best is None or d < best[0]):
+                    best = (d, kind)
+            if best is None:
                 self.add("?", img)
             else:
-                hit[0].count += 1
+                best[1].count += 1
+
         for i, kind in enumerate(self.kinds):
             kind.count += 1
             if labels and i < len(labels):
@@ -326,8 +382,11 @@ class SiteLibrary:
             buf.tofile(str(out / name))
             meta.append({"label": kind.label, "file": name, "count": kind.count})
         (out / "sites.json").write_text(
-            json.dumps({"threshold": self.threshold, "kinds": meta},
-                       ensure_ascii=False, indent=2),
+            json.dumps({
+                "max_diff": self.max_diff,
+                "max_ratio": self.max_ratio,
+                "kinds": meta,
+            }, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         return out
@@ -339,7 +398,10 @@ class SiteLibrary:
         if not meta_path.is_file():
             raise FileNotFoundError(f"{meta_path} 不存在 —— 先跑 scripts/build_sites.py")
         data = json.loads(meta_path.read_text(encoding="utf-8"))
-        lib = cls(threshold=float(data.get("threshold", _SAME_THRESHOLD)))
+        lib = cls(
+            max_diff=float(data.get("max_diff", _MAX_DIFF)),
+            max_ratio=float(data.get("max_ratio", _MAX_RATIO)),
+        )
         for item in data["kinds"]:
             raw = np.fromfile(str(src / item["file"]), dtype=np.uint8)
             img = cv2.imdecode(raw, cv2.IMREAD_COLOR)

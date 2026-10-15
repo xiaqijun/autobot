@@ -85,7 +85,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="半自动建站点名模板库")
     ap.add_argument("--shot", default=None, help="用已存的图（窗口区域），不抓屏")
     ap.add_argument("--labels", default=None, help="逗号分隔的类名，按聚类顺序对应")
-    ap.add_argument("--threshold", type=float, default=None, help="同类判定阈值（灰度差）")
+    ap.add_argument("--max-diff", type=float, default=None, help="同类的绝对差异上限")
     args = ap.parse_args()
 
     finder = WindowFinder.load(PROFILE_DIR)
@@ -140,27 +140,36 @@ def main() -> int:
 
     # ---- 聚类 ----
     lib = SiteLibrary()
-    if args.threshold is not None:
-        lib.threshold = args.threshold
+    if args.max_diff is not None:
+        lib.max_diff = args.max_diff
     lib.cluster(crops)
 
     print()
     print("=" * 72)
-    print(f"聚成 {len(lib)} 类（阈值 {lib.threshold}）")
+    print(f"聚成 {len(lib)} 类（最大差异 {lib.max_diff}，领先比 {lib.max_ratio}）")
     print("=" * 72)
     for i, kind in enumerate(lib.kinds):
         print(f"  [{i}] {kind}")
 
-    # ---- 每类实际是哪几行 ----
+    # ---- 每类实际是哪几行（用**归类**判据，和运行时一致）----
     print()
-    print("各类覆盖的行：")
-    for i, kind in enumerate(lib.kinds):
-        hits = []
-        for row in rows:
-            got = lib.identify(frame, win, row)
-            if got is not None and got[0] is kind:
-                hits.append(row.index)
-        print(f"  {kind.label:<10} 行 {hits}")
+    print("各类覆盖的行（归类判据：最像 + 领先幅度）:")
+    skipped = getattr(lib, "skipped", [])
+    if skipped:
+        print(f"  建库时跳过了 {len(skipped)} 行偏暗的（列表底部淡出）: "
+              f"{[rows[i].index for i in skipped if i < len(rows)]}")
+    covered: dict[str, list[int]] = {k.label: [] for k in lib.kinds}
+    unknown: list[int] = []
+    for row in rows:
+        got = lib.identify(frame, win, row)
+        if got is None:
+            unknown.append(row.index)
+        else:
+            covered[got[0].label].append(row.index)
+    for kind in lib.kinds:
+        print(f"  {kind.label:<10} 行 {covered[kind.label]}")
+    if unknown:
+        print(f"  （认不出的行: {unknown}）")
 
     # ---- 命名 ----
     if args.labels:

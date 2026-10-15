@@ -37,12 +37,22 @@ from .vision import FrameView
 
 __all__ = [
     "ScanRow",
+    "ScrollState",
     "find_scan_rows",
+    "read_scrollbar",
     "annotate_rows",
     "pick_rows",
     "DEFAULT_ICON_STRIP",
     "DEFAULT_FIRST_ROW_HINT",
+    "SCROLLBAR_INSET",
 ]
+
+SCROLLBAR_INSET: tuple[int, int] = (13, 11)
+"""滚动条相对窗口**右边界**的横向位置 ``(左内缩, 右内缩)``。
+
+实测：窗口 446 宽时滚动条落在 x 433~434，也就是右边界往左 13 到 11 像素之间。
+滑块是亮的（灰度约 92）、轨道是暗的（约 23），对比很明显。
+"""
 
 DEFAULT_ICON_STRIP: tuple[int, int] = (6, 36)
 """图标列在窗口内的横向范围 ``(左, 右)``（相对窗口左边）。
@@ -86,6 +96,56 @@ class ScanRow:
     def __repr__(self) -> str:
         return (f"ScanRow(#{self.index}, y {self.top}~{self.bottom}, "
                 f"x {self.x1}~{self.x2}, 中心 {self.center})")
+
+
+@dataclass(frozen=True)
+class ScrollState:
+    """列表右侧滚动条的状态 —— 用来判断"还有多少没看到"。"""
+
+    thumb_top: int
+    thumb_bottom: int
+    track_top: int
+    track_bottom: int
+
+    @property
+    def thumb_len(self) -> int:
+        return self.thumb_bottom - self.thumb_top
+
+    @property
+    def track_len(self) -> int:
+        return self.track_bottom - self.track_top
+
+    @property
+    def visible_ratio(self) -> float:
+        """滑块占轨道的比例 ≈ 可见行数 / 总行数。列不可滚动时是 1.0。"""
+        if self.track_len <= 0:
+            return 1.0
+        return min(1.0, self.thumb_len / self.track_len)
+
+    @property
+    def estimated_total(self) -> float:
+        """按可见比例估算总行数。**是估算** —— 滑块长度有最小值和取整误差。"""
+        r = self.visible_ratio
+        return float("inf") if r <= 0 else 1.0 / r
+
+    @property
+    def at_top(self) -> bool:
+        return self.thumb_top - self.track_top <= 3
+
+    @property
+    def at_bottom(self) -> bool:
+        return self.track_bottom - self.thumb_bottom <= 3
+
+    @property
+    def scrollable(self) -> bool:
+        """滑块明显短于轨道 = 有内容超出视野。"""
+        return self.visible_ratio < 0.92
+
+    def __repr__(self) -> str:
+        return (f"ScrollState(滑块 {self.thumb_len}/{self.track_len}px = "
+                f"{self.visible_ratio * 100:.0f}%, "
+                f"{'顶部' if self.at_top else ''}{'底部' if self.at_bottom else ''}"
+                f"{' 可滚动' if self.scrollable else ' 一屏装得下'})")
 
 
 def _icon_blocks(strip: np.ndarray, *, start: int) -> list[tuple[int, int]]:
@@ -185,6 +245,64 @@ def annotate_rows(frame: FrameView | np.ndarray, rows: list[ScanRow]) -> np.ndar
         cv2.putText(out, str(row.index), (row.x2 + 4, row.top + 14),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
     return out
+
+
+def read_scrollbar(
+    frame: FrameView | np.ndarray,
+    window: UiWindow,
+    rows: list[ScanRow],
+    *,
+    column_inset: tuple[int, int] = SCROLLBAR_INSET,
+) -> ScrollState | None:
+    """读列表右侧的滚动条，判断"还有多少没看到"。
+
+    :param rows: 已切出的行 —— 用它们的上下界当**轨道**的范围。
+    :param column_inset: 滚动条相对窗口右边界的横向位置 ``(左, 右)``。
+
+    .. important::
+       这是判断"列表到底见底没有"的**唯一可靠依据**。
+
+       光靠"滚动后行有没有变"不可靠：滚一格可能只移动几行，
+       内容看着像没变；而滚动条滑块的位置和长度是**几何量**，一目了然。
+
+       滑块长度 / 轨道长度 ≈ 可见行数 / 总行数 ——
+       实测探针扫描器一屏 14 行、滑块只占轨道 36%，也就是**总共约 39 行**。
+    """
+    image = frame.image if isinstance(frame, FrameView) else frame
+    if not rows:
+        return None
+    x0 = window.right - column_inset[0]
+    x1 = window.right - column_inset[1]
+    if not (0 <= x0 < x1 <= image.shape[1]):
+        return None
+    col = cv2.cvtColor(image[:, x0:x1], cv2.COLOR_BGR2GRAY).max(axis=1)
+
+    track_top = rows[0].top
+    track_bottom = rows[-1].bottom
+    if track_bottom <= track_top:
+        return None
+    seg = col[track_top:track_bottom].astype(np.int16)
+    if seg.size == 0:
+        return None
+
+    # 轨道底色是暗的、滑块是亮的，是**两级信号**，取中点当阈值就够了。
+    # 别用 cv2.threshold 的 OTSU —— 它要求二维图像，喂一维数组会算错阈值
+    # （实测阈值算成 27，本该 ~56，于是只认出 1 个像素）。
+    lo, hi = int(seg.min()), int(seg.max())
+    if hi - lo < 15:
+        return None            # 整列几乎没变化，没有滚动条
+    mid = lo + (hi - lo) / 2
+    ys = np.where(seg > mid)[0]
+    if ys.size == 0:
+        return None
+    thumb_top = track_top + int(ys.min())
+    thumb_bottom = track_top + int(ys.max()) + 1
+    return ScrollState(
+        thumb_top=thumb_top,
+        thumb_bottom=thumb_bottom,
+        track_top=track_top,
+        track_bottom=track_bottom,
+    )
 
 
 def pick_rows(

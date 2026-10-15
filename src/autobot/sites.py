@@ -74,6 +74,17 @@ _MAX_RATIO = 0.75
 "认对了"还是"认成隔壁了"。而各类的 最像/第二像 比值都远小于 0.75。
 """
 
+_SHIFT_TOLERANCE = 4
+"""匹配时容忍多少像素的位移（**水平和垂直都算**）。
+
+为什么需要：实测**行顶会漂移** —— 同一个窗口、同一份列表，不同时刻
+切出来的行顶能差 3 像素（随滚动位置和窗口布局变）。裁片固定的话，
+这 3px 就让文字在裁片里挪了位置，相关系数从 0.99 掉到 0.7 以下，
+14 行全部认不出。
+
+做法：把搜索图往外扩一圈，让模板能在里面**上下左右**滑动找最佳对位。
+"""
+
 _CLUSTER_DIFF = 8.0
 """**建库**时判定"和已有的某一类算同一类"的绝对差异上限。
 
@@ -118,85 +129,129 @@ def text_box(cell: np.ndarray, *, contrast: int = 25) -> tuple[int, int, int, in
     return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
 
 
+def strip_separators(cell: np.ndarray, *, ratio: float = 0.55) -> np.ndarray:
+    """把**横贯整行的亮线**（行间分隔线）抹成背景色。
+
+    为什么不能靠"固定带宽躲开它"：分隔线的位置随行高和滚动位置变，
+    实测同一窗口不同时刻行顶能差 3 像素 —— 固定带宽要么切掉字的顶部，
+    要么把分隔线混进来。而**模板里绝不该有长直边**
+    （锚点那边已经踩过一次：长直边会让模板失去区分度，到处误匹配）。
+
+    背景取值用**第 20 百分位**而不是中位数 —— 中位数在文字占比大时会
+    取到文字的颜色，阈值就失效了（实测踩过）。
+    """
+    gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY) if cell.ndim == 3 else cell
+    bg = int(np.percentile(gray, 20))
+    text = (gray.astype(np.int16) - bg) > 40
+    across = text.mean(axis=1) > ratio      # 横贯整行的才算分隔线
+    if not across.any():
+        return cell
+    out = np.array(cell, copy=True)
+    out[across] = bg
+    return out
+
+
 def crop_name(
     frame: FrameView | np.ndarray,
     window: UiWindow,
     row: ScanRow,
     *,
     strip: tuple[int, int] = NAME_STRIP,
-    band: tuple[int, int] = TEXT_BAND,
-    tight: bool = False,
+    half_height: int = 7,
+    search_margin: int = 6,
 ) -> np.ndarray | None:
-    """裁出一行的「名字」栏。
+    """裁出一行的「名字」栏，**按文字自身的纵向中心对齐**。
 
-    :param band: 行内的纵向范围，默认 :data:`TEXT_BAND` —— **避开行间分隔线**。
-    :param tight: 是否按文字范围紧裁。**默认关掉**，原因见下。
+    :param half_height: 以文字纵向中心为准，上下各取多少像素（默认 7 -> 14 高）。
+    :param search_margin: 在行框外多搜多少像素找文字。
 
     .. important::
-       **两个方向都不紧裁。** 看起来紧裁更干净，实测反而出问题：
+       **不能用"行顶 + 固定偏移"来裁。** 实测行顶会漂移 ——
+       同一个窗口、同一份列表，不同时刻切出来的行顶能差 3 像素
+       （随滚动位置和窗口布局变）。固定偏移会切掉字的顶部或者把行间
+       分隔线混进来，结果是 14 行**全部**认不出。
 
-       列表最后一行的字更暗（底部淡出）。固定阈值下它裁出来的框会小一圈
-       （高 11 vs 14、宽 165 vs 172）。缩放到统一尺寸时**拉伸比例不同**，
-       于是同一个名字被拉成两种形状，相关系数从 0.99 掉到 0.82 ——
-       明明是同一种站点却被判成两类。
-
-       改成固定列范围 + 固定文字带之后，所有裁片尺寸完全一致（172x14），
-       同一行名的差异降到 0.0~0.2，问题消失。
+       改成"先找到文字在哪，再以它的纵向中心为准裁固定高度"之后，
+       行顶漂多少都不影响 —— 裁片里文字永远在同一个位置。
     """
     image = frame.image if isinstance(frame, FrameView) else frame
     x0 = window.x + strip[0]
     x1 = window.x + strip[1]
-    y0 = row.top + band[0]
-    y1 = min(row.top + band[1], row.bottom)
-    cell = image[y0:y1, x0:x1]
+    height = image.shape[0]
+    y0 = max(0, row.top - search_margin)
+    y1 = min(height, row.bottom + search_margin)
+    if y1 <= y0:
+        return None
+    cell = strip_separators(image[y0:y1, x0:x1])
     if cell.size == 0:
         return None
-    if not tight:
-        return cell
-    tx0, _ty0, tx1, _ty1 = text_box(cell)
-    if tx1 <= tx0:
+
+    gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
+    bg = int(np.percentile(gray, 20))
+    text = (gray.astype(np.int16) - bg) > 40
+    across = text.mean(axis=1) > 0.55
+    text[across] = False                     # 分隔线不算文字
+    ys = np.where(text.any(axis=1))[0]
+    if ys.size == 0:
         return None
-    return cell[:, tx0:tx1]
+
+    centre = y0 + (int(ys.min()) + int(ys.max())) // 2
+    top = max(0, min(height - 2 * half_height, centre - half_height))
+    return image[top:top + 2 * half_height, x0:x1]
 
 
 def _to_gray(img: np.ndarray, height: int = _MATCH_HEIGHT) -> np.ndarray:
-    """转灰度 → **亮度归一化** → 按比例缩放到统一高度（宽度保持，好做位移搜索）。
+    """转灰度 → **二值化** → 缩放到统一高度（宽度保持，好做位移搜索）。
 
-    为什么要归一化亮度：实测列表**最后一行的字明显更暗**（底部淡出效果）。
-    字形一模一样、只是暗了一截，但不做处理的话相关系数只有 0.82
-    （差异 17.95），而**最像的两个不同类之间**差异才 18.56 ——
-    于是"同一类"和"不同类"糊在一起，分离度只有 1.0 倍，等于没法分辨。
+    .. important::
+       **为什么必须二值化：窗口是半透明的。**
 
-    拉到满量程之后，背景恒为 0、字恒为 255，亮度差就被消掉了。
+       文字像素 = 字色 × α + 背景 × (1-α)。背景（背后的星云）一直在变，
+       于是**同一个字的像素值也跟着变**。实测：
+
+           同一名字的两行   差异 0.0 ~ 37.6
+           不同名字的两行   差异 18 ~ 90
+
+       **两者重叠**，光比像素值分不开"同一个名字"和"两个不同的名字"。
+
+       二值化之后只留**字的形状**，亮度差异被彻底丢掉 —— 这才是稳定特征。
+
+    背景取第 20 百分位（而不是中位数）：文字占比大时中位数会取到文字的颜色，
+    阈值就失效了（实测踩过这个坑）。阈值放在背景和峰值之间 45% 处。
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
     if gray.size == 0:
         return gray.astype(np.uint8)
-    minmax = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
-    gray = minmax.astype(np.uint8)
-    h = gray.shape[0]
-    if h <= 0:
-        return gray
-    if h != height:
+    lo = float(np.percentile(gray, 20))
+    hi = float(np.percentile(gray, 98))
+    if hi - lo < 10:
+        return np.zeros_like(gray)          # 没有文字，全黑
+    threshold = lo + (hi - lo) * 0.45
+    bw = np.where(gray > threshold, 255, 0).astype(np.uint8)
+    h = bw.shape[0]
+    if h != height and h > 0:
         scale = height / h
-        gray = cv2.resize(gray, (max(1, int(round(gray.shape[1] * scale))), height),
-                          interpolation=cv2.INTER_AREA)
-    return gray
+        bw = cv2.resize(bw, (max(1, int(round(bw.shape[1] * scale))), height),
+                        interpolation=cv2.INTER_AREA)
+    return bw
 
 
 def difference(a: np.ndarray, b: np.ndarray) -> float:
     """两张名字图的差异，**0~100，越小越像**。
 
-    用**亮度无关**的归一化相关系数（``TM_CCOEFF_NORMED``），不是逐像素相减。
-    两个原因，都是实测踩出来的：
+    用**亮度无关**的归一化相关系数（``TM_CCOEFF_NORMED``），并且
+    **容忍水平和垂直位移**。三个原因都是实测踩出来的：
 
-    **① 容忍位移。** 紧裁出来的宽度会因为抗锯齿差 1 个像素（实测 158 vs 159），
-    逐像素相减的话这 1px 错位会让差异暴涨，于是同一行名被拆成两类。
+    **① 容忍横向错位。** 紧裁出来的宽度会因为抗锯齿差 1 个像素，
+    逐像素相减的话这 1px 错位会让差异暴涨。
 
-    **② 容忍亮度差。** 实测列表**最后一行的字明显更暗**（多半是列表底部的
-    淡出效果）。字形一模一样、只是暗了一截，逐像素相减照样判成两类。
+    **② 容忍亮度差。** 实测列表最后一行的字明显更暗（底部淡出效果）。
 
-    ``TM_CCOEFF_NORMED`` 先减均值再除标准差，这两个问题一起解决。
+    **③ 容忍纵向错位。** 行顶会随滚动位置差 3 像素，文字在裁片里就挪了位置。
+    实测这一条最致命：不改的话 14 行**全部**认不出（余量掉到 0.1~3.2）。
+
+    ``TM_CCOEFF_NORMED`` 先减均值再除标准差，解决 ①②；
+    把搜索图往外扩一圈（:data:`_SHIFT_TOLERANCE`）解决 ③。
     """
     ga = _to_gray(a)
     gb = _to_gray(b)
@@ -204,11 +259,18 @@ def difference(a: np.ndarray, b: np.ndarray) -> float:
         return 100.0
     if ga.shape[1] < gb.shape[1]:
         ga, gb = gb, ga
-    if ga.shape[0] < gb.shape[0] or ga.shape[1] < gb.shape[1]:
-        return 100.0
+    if ga.shape[0] < gb.shape[0]:
+        ga, gb = gb, ga
     if float(ga.std()) < 1e-6 or float(gb.std()) < 1e-6:
         return 100.0          # 纯色块，相关系数没有意义
-    res = cv2.matchTemplate(ga, gb, cv2.TM_CCOEFF_NORMED)
+    # 往外扩一圈，让模板能在里面上下左右滑动找对位
+    pad = _SHIFT_TOLERANCE
+    search = cv2.copyMakeBorder(
+        ga, pad, pad, pad, pad, cv2.BORDER_REPLICATE
+    )
+    if search.shape[0] < gb.shape[0] or search.shape[1] < gb.shape[1]:
+        return 100.0
+    res = cv2.matchTemplate(search, gb, cv2.TM_CCOEFF_NORMED)
     return float(np.clip(1.0 - float(res.max()), 0.0, 1.0)) * 100.0
 
 
@@ -256,34 +318,34 @@ class SiteLibrary:
         self.kinds.append(kind)
         return kind
 
-    def classify(self, img: np.ndarray) -> tuple[SiteKind, float] | None:
-        """把一张名字图归到已有的某一类；认不出返回 ``None``。
+    def classify(self, img: np.ndarray) -> tuple[str, float] | None:
+        """认出这张名字图是哪一种站点。返回 ``(类名, 差异值)``；认不出返回 ``None``。
 
-        两个判据都要过才算认出来：
+        **最近邻**：和库里**每一条**模板比（同一类可以有多条原型），取最像的。
+        用"每个实例都当原型"而不是"每类一个代表"，是因为实测同一个名字
+        在不同背景下像素差异能到 13 上下，而最像的两个**不同**名字之间只差 13.9 ——
+        单点原型扛不住，多留几条实例能明显拉开余量。
 
-        1. **绝对上限** ``max_diff`` —— 和谁都不像就别硬归。
-           防的是"出现了没见过的站点类型"。
-        2. **领先幅度** ``max_ratio`` —— 最像的那个必须明显比第二像的更近。
+        两个判据都要过：
 
-           这一条是必须的：实测**最像的两个不同类之间差异只有 17.8**
-           （"庇护所"和"避难所"共享 8 个字里的 6 个），
-           所以只看绝对值没法区分"认对了"和"认成隔壁了"。
+        1. **绝对上限** ``max_diff`` —— 和谁都不像就别硬归（防没见过的类型）
+        2. **领先幅度** ``max_ratio`` —— 最像的那条必须明显比**别的类**的更近。
 
-           实测各类的余量（第二像 − 最像）：矿石 83.6、圣坛 27.0、
-           老巢/贼窝 20.5、庇护所/避难所 17.8、最暗的那一行 14.9。
-           也就是说"最像/第二像"的比值都远小于 0.75。
+           .. important::
+              比的是"**别的类**里最像的那条"，不是"第二像的那条" ——
+              因为同一个类可能有好几条原型，第二像的往往就是自己这一类的。
+              一开始写错了，结果同一类被自己挤掉，全判成"认不出"。
         """
         ranked = self.scores(img)
         if not ranked:
             return None
-        best_diff, best_kind = ranked[0]
+        best_diff, best_label = ranked[0]
         if best_diff > self.max_diff:
             return None
-        if len(ranked) > 1:
-            second_diff = ranked[1][0]
-            if best_diff > second_diff * self.max_ratio:
-                return None
-        return best_kind, best_diff
+        other = next((d for d, lab in ranked if lab != best_label), None)
+        if other is not None and best_diff > other * self.max_ratio:
+            return None
+        return best_label, best_diff
 
     def cluster(self, items: list[np.ndarray], *, labels: list[str] | None = None) -> None:
         """把一批名字图聚成若干类。每一类留一个代表当模板。
@@ -343,22 +405,44 @@ class SiteLibrary:
         row: ScanRow,
         *,
         strip: tuple[int, int] = NAME_STRIP,
-    ) -> tuple[SiteKind, float] | None:
-        """认出这一行是哪种站点。返回 ``(种类, 差异值)``；认不出返回 ``None``。
-
-        差异值越小越像（0 = 逐像素相同）。
-        """
+    ) -> tuple[str, float] | None:
+        """认出这一行是哪种站点。返回 ``(类名, 差异值)``；认不出返回 ``None``。"""
         img = crop_name(frame, window, row, strip=strip)
         if img is None:
             return None
         return self.classify(img)
 
-    def scores(self, img: np.ndarray) -> list[tuple[float, SiteKind]]:
-        """到每个模板的差异，按从小到大排。调参/排查时用。"""
-        return sorted((difference(img, k.template), k) for k in self.kinds)
+    def add_from_row(
+        self,
+        label: str,
+        frame: FrameView | np.ndarray,
+        window: UiWindow,
+        row: ScanRow,
+        *,
+        strip: tuple[int, int] = NAME_STRIP,
+    ) -> bool:
+        """把某一行的名字栏当作该类的一条原型收进库里。
+
+        同一个类可以收多条 —— 实测同一个名字在不同背景下像素差异能到 13，
+        多留几条实例能把余量拉开。
+        """
+        img = crop_name(frame, window, row, strip=strip)
+        if img is None:
+            return False
+        self.add(label, img)
+        return True
+
+    def scores(self, img: np.ndarray) -> list[tuple[float, str]]:
+        """到库里每条模板的差异，按从小到大排，返回 ``[(差异, 类名)]``。"""
+        return sorted((difference(img, k.template), k.label) for k in self.kinds)
 
     def labels(self) -> list[str]:
-        return [k.label for k in self.kinds]
+        """库里出现过的类名（**去重**，按首次出现顺序）。"""
+        seen: list[str] = []
+        for k in self.kinds:
+            if k.label not in seen:
+                seen.append(k.label)
+        return seen
 
     def __len__(self) -> int:
         return len(self.kinds)

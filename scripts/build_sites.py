@@ -36,7 +36,11 @@ from autobot.screengrab import WindowGrabber  # noqa: E402
 from autobot.sites import NAME_STRIP, SiteLibrary, crop_name, text_box  # noqa: E402
 from autobot.ui import UiWindow, WindowFinder  # noqa: E402
 from autobot.vision import FrameView  # noqa: E402
-from autobot.window import find_eve_clients  # noqa: E402
+from autobot.window import (  # noqa: E402
+    drop_topmost,
+    find_eve_clients,
+    raise_window,
+)
 
 SHOTS = Path(os.path.expandvars(r"%LOCALAPPDATA%\Temp\opencode\autobot_shots"))
 PROFILE_DIR = Path("ui_profiles")
@@ -85,6 +89,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="半自动建站点名模板库")
     ap.add_argument("--shot", default=None, help="用已存的图（窗口区域），不抓屏")
     ap.add_argument("--labels", default=None, help="逗号分隔的类名，按聚类顺序对应")
+    ap.add_argument("--by-row", default=None,
+                    help="**按行指定类名**（推荐）：逗号分隔，第 N 个名字对应第 N 行，"
+                         "用 `-` 跳过。例如 `废弃老巢,废弃集会点,矿石,废弃老巢,-,遗弃营地`")
+    ap.add_argument("--extend", action="store_true",
+                    help="往**已有**的库里追加，而不是重建。"
+                         "同一个类可以有多条原型，而新类型只需标一次")
     ap.add_argument("--max-diff", type=float, default=None, help="同类的绝对差异上限")
     args = ap.parse_args()
 
@@ -111,11 +121,18 @@ def main() -> int:
         if not client.capturable:
             print("客户端最小化了，先还原")
             return 1
-        frame = grab(client)
-        win = finder.find_best(frame, "scanner")
-        if win is None:
-            print("没找到扫描器窗口 —— 游戏里打开它，或者用 --shot 指定已存的图")
-            return 1
+        # 先置顶：锚点依赖标题栏那组按钮，而 EVE 只在**活动窗口**上显示它们。
+        # 游戏不是前台时锚点检测会返回 0 组，表现为"突然找不到窗口了"。
+        raise_window(client.hwnd)
+        time.sleep(0.9)
+        try:
+            frame = grab(client)
+            win = finder.find_best(frame, "scanner")
+            if win is None:
+                print("没找到扫描器窗口 —— 游戏里打开它，或者用 --shot 指定已存的图")
+                return 1
+        finally:
+            drop_topmost(client.hwnd)
         print(f"扫描器窗口 ({win.x},{win.y}) {win.w}x{win.h}")
 
     rows = find_scan_rows(frame, win)
@@ -138,18 +155,39 @@ def main() -> int:
         print("一行名字都没裁出来")
         return 1
 
-    # ---- 聚类 ----
-    lib = SiteLibrary()
-    if args.max_diff is not None:
-        lib.max_diff = args.max_diff
-    lib.cluster(crops)
+    # ---- 聚类 / 按行指定 ----
+    if args.by_row:
+        names = [s.strip() for s in args.by_row.split(",")]
+        if len(names) != len(rows):
+            print(f"❌ --by-row 给了 {len(names)} 个名字，但切出 {len(rows)} 行，对不上")
+            return 1
+        if args.extend and (SITE_DIR / "sites.json").is_file():
+            lib = SiteLibrary.load(SITE_DIR)
+            print(f"往已有的库追加（原 {len(lib.kinds)} 条原型、"
+                  f"{len(lib.labels())} 个类）")
+        else:
+            lib = SiteLibrary()
+        added = 0
+        for row, label in zip(rows, names):
+            if not label or label == "-":
+                continue
+            if lib.add_from_row(label, frame, win, row):
+                added += 1
+        print(f"\n按行指定：加了 {added} 条原型")
+    else:
+        lib = SiteLibrary()
+        if args.max_diff is not None:
+            lib.max_diff = args.max_diff
+        lib.cluster(crops)
 
     print()
     print("=" * 72)
-    print(f"聚成 {len(lib)} 类（最大差异 {lib.max_diff}，领先比 {lib.max_ratio}）")
+    print(f"库里有 {len(lib.kinds)} 条原型、{len(lib.labels())} 个类")
     print("=" * 72)
-    for i, kind in enumerate(lib.kinds):
-        print(f"  [{i}] {kind}")
+    from collections import Counter
+    counts = Counter(k.label for k in lib.kinds)
+    for label in lib.labels():
+        print(f"  {label:<12} {counts[label]} 条原型")
 
     # ---- 每类实际是哪几行（用**归类**判据，和运行时一致）----
     print()
@@ -158,16 +196,16 @@ def main() -> int:
     if skipped:
         print(f"  建库时跳过了 {len(skipped)} 行偏暗的（列表底部淡出）: "
               f"{[rows[i].index for i in skipped if i < len(rows)]}")
-    covered: dict[str, list[int]] = {k.label: [] for k in lib.kinds}
+    covered: dict[str, list[int]] = {lab: [] for lab in lib.labels()}
     unknown: list[int] = []
     for row in rows:
         got = lib.identify(frame, win, row)
         if got is None:
             unknown.append(row.index)
         else:
-            covered[got[0].label].append(row.index)
-    for kind in lib.kinds:
-        print(f"  {kind.label:<10} 行 {covered[kind.label]}")
+            covered[got[0]].append(row.index)
+    for lab in lib.labels():
+        print(f"  {lab:<12} 行 {covered[lab]}")
     if unknown:
         print(f"  （认不出的行: {unknown}）")
 

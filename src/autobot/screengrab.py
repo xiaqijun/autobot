@@ -1,0 +1,217 @@
+"""按窗口抓屏（Windows.Graphics.Capture），用于抓被遮挡的后台窗口。
+
+为什么用 WGC 而不是 DXGI：
+  - **DXGI 桌面复制只能看到"桌面合成后的结果"** —— 窗口被挡住就只能拿到遮挡物
+  - **WGC 抓的是"指定窗口自己的合成表面"** —— 跟谁盖在上面无关
+
+能力边界（已实测）：
+  ┌────────────┬──────┬────────────┐
+  │ 窗口状态   │ DXGI │ WGC（本模块）│
+  ├────────────┼──────┼────────────┤
+  │ 前台显示   │  ✅  │     ✅      │
+  │ 被遮挡     │  ❌  │     ✅      │
+  │ 最小化     │  ❌  │     ❌      │  ← DWM 停止合成，任何 API 都拿不到
+  └────────────┴──────┴────────────┘
+
+帧率说明：**上限 = 目标窗口的渲染刷新率**（通常 60fps），实测 60.4fps / 帧间隔 16.69ms。
+多客户端场景务必限帧 —— 1920x1080 一帧就是 8MB，7 个客户端全速会到 3.4GB/s。
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import numpy as np
+
+__all__ = ["WindowGrabber", "GrabberPool", "GrabError", "Region"]
+
+Region = tuple[int, int, int, int]  # (x1, y1, x2, y2)，窗口内相对坐标
+
+
+class GrabError(RuntimeError):
+    """抓屏相关错误。"""
+
+
+class WindowGrabber:
+    """按窗口句柄抓屏，后台持续抓，:meth:`latest` 零等待。
+
+    :param hwnd: 目标窗口句柄（HWND）。用句柄而不是窗口名，
+        避免"子串匹配抓到标题相似的别的窗口"。
+    :param fps: 目标帧率。多客户端场景建议 1~5。
+    :param region: 只保留这块区域（窗口内坐标），大幅省内存和 CPU。
+    :param cursor: 是否把鼠标指针画进画面。默认关（指针会挡住目标元素）。
+    :param draw_border: 是否保留 WGC 的黄色边框。默认关。
+    """
+
+    def __init__(
+        self,
+        hwnd: int,
+        *,
+        fps: float = 2.0,
+        region: Region | None = None,
+        cursor: bool = False,
+        draw_border: bool = False,
+        dirty_region: bool = False,
+        ready_timeout: float = 8.0,
+    ) -> None:
+        from windows_capture import WindowsCapture
+
+        self.hwnd = int(hwnd)
+        self.region = region
+        self.fps = fps
+
+        self._lock = threading.Lock()
+        self._frame: np.ndarray | None = None
+        self._stamp: float = 0.0
+        self._count = 0
+        self._shape: tuple[int, ...] | None = None
+        self._closed = threading.Event()
+        self._ready = threading.Event()
+
+        interval = int(1000 / fps) if fps and fps > 0 else None
+        self._capture = WindowsCapture(
+            cursor_capture=cursor,
+            draw_border=draw_border,
+            window_hwnd=self.hwnd,
+            minimum_update_interval=interval,
+            dirty_region=dirty_region,
+        )
+        # 直接设 handler，绕开 event() 按函数名分发的限制
+        self._capture.frame_handler = self._on_frame
+        self._capture.closed_handler = self._on_closed
+
+        self._control = self._capture.start_free_threaded()
+        if ready_timeout > 0:
+            self._ready.wait(ready_timeout)
+
+    # ------------------------------------------------------------------ 内部
+
+    def _on_frame(self, frame, control) -> None:  # noqa: ANN001
+        try:
+            buf = frame.frame_buffer
+            if self.region is not None:
+                x1, y1, x2, y2 = self.region
+                buf = buf[y1:y2, x1:x2]
+            # frame_buffer 是零拷贝视图，回调返回后底层内存会被复用 —— 必须复制
+            data = np.array(buf[:, :, :3], copy=True)
+        except Exception:  # noqa: BLE001
+            return
+        with self._lock:
+            self._frame = data
+            self._shape = data.shape
+            self._stamp = time.monotonic()
+            self._count += 1
+        self._ready.set()
+
+    def _on_closed(self) -> None:
+        self._closed.set()
+        self._ready.set()
+
+    # ------------------------------------------------------------------ 对外
+
+    def wait_ready(self, timeout: float = 5.0) -> bool:
+        """等待首帧。返回 False 说明拿不到画面（多半是窗口最小化了）。"""
+        return self._ready.wait(timeout) and self._frame is not None
+
+    def latest(self) -> np.ndarray | None:
+        """取最新一帧（BGR，``(H, W, 3)``）。零等待，没抓到时返回 None。
+
+        .. note::
+           拿到的画面**最多旧 ``1/fps`` 秒**。这是刻意的取舍：
+           把"等待"移出关键路径，代价是画面新鲜度。
+        """
+        with self._lock:
+            return None if self._frame is None else self._frame
+
+    @property
+    def age(self) -> float:
+        """最新一帧距今多少秒；从没抓到过返回 ``inf``。"""
+        with self._lock:
+            return float("inf") if self._stamp == 0.0 else time.monotonic() - self._stamp
+
+    @property
+    def stats(self) -> dict:
+        with self._lock:
+            return {
+                "hwnd": self.hwnd,
+                "frames": self._count,
+                "shape": self._shape,
+                "age": self.age,
+                "closed": self._closed.is_set(),
+                "region": self.region,
+                "fps": self.fps,
+            }
+
+    @property
+    def is_alive(self) -> bool:
+        """窗口还开着、抓取还没断。"""
+        return not self._closed.is_set()
+
+    def close(self) -> None:
+        try:
+            self._control.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._control.wait()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __enter__(self) -> "WindowGrabber":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+class GrabberPool:
+    """同时跟踪多个窗口，各自独立限帧。
+
+    典型用法（7 个 EVE 客户端，后台那 6 个低频巡检）::
+
+        pool = GrabberPool()
+        pool.add(hwnd1, fps=2.0, region=(0, 0, 640, 480))
+        pool.add(hwnd2, fps=1.0)
+        ...
+        frame = pool.latest(hwnd1)
+        pool.close()
+    """
+
+    def __init__(self) -> None:
+        self._grabbers: dict[int, WindowGrabber] = {}
+
+    def add(self, hwnd: int, **kw) -> WindowGrabber:
+        hwnd = int(hwnd)
+        if hwnd in self._grabbers:
+            raise GrabError(f"窗口 0x{hwnd:X} 已经在池子里了")
+        g = WindowGrabber(hwnd, **kw)
+        self._grabbers[hwnd] = g
+        return g
+
+    def get(self, hwnd: int) -> WindowGrabber | None:
+        return self._grabbers.get(int(hwnd))
+
+    def latest(self, hwnd: int) -> np.ndarray | None:
+        g = self.get(hwnd)
+        return None if g is None else g.latest()
+
+    def remove(self, hwnd: int) -> None:
+        g = self._grabbers.pop(int(hwnd), None)
+        if g is not None:
+            g.close()
+
+    def report(self) -> list[dict]:
+        """各窗口的抓取状态，用于排查"哪个客户端拿不到画面"。"""
+        return [g.stats for g in self._grabbers.values()]
+
+    def close(self) -> None:
+        for g in list(self._grabbers.values()):
+            g.close()
+        self._grabbers.clear()
+
+    def __enter__(self) -> "GrabberPool":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

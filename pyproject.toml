@@ -5,14 +5,15 @@ description = "JDKEY 自动键盘鼠标（AutoKeyBoard）驱动与命令行工�
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "dxcam>=0.3.0",
+    # 输入层：直接驱动 JDKEY 硬件（不走厂商 DLL）
     "hidapi>=0.15.0",
-    "mss>=10.2.0",
-    "opencv-python-headless>=5.0.0.93",
-    "pillow>=12.3.0",
-    "uiautomation>=2.0.29",
+    # 感知层：WGC 按窗口抓屏，唯一抓取路径
     "windows-capture>=2.0.1",
-    "zbl>=0.7.1",
+    # 识图：cv2 仅由 windows-capture 传递引入会冲突，这里显式声明为唯一提供方
+    "opencv-python>=5.0.0.93",
+    "numpy>=2.5.0",
+    # 感知层备用：DXGI 基准对照，主路径不用
+    "dxcam>=0.3.0",
 ]
 
 [project.scripts]
@@ -26,3 +27,8 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.1.1",
 ]
+
+[tool.pytest.ini_options]
+# 只收 tests/ 下的用例。scripts/ 里全是手工实验脚本，
+# 文件名带 test_ 前缀会被误当成用例收集（例如 test_minimized_capture.py 的 test_window）。
+testpaths = ["tests"]

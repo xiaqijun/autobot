@@ -1,50 +1,69 @@
-"""按名字保留异常、清掉其余的。
+"""按名字保留异常、清掉其余的（**v3：键盘驱动**）。
 
 流程::
 
-    每一页：
-        问一次「这一屏是哪几条」   <- 单击第0行 + Shift+单击倒数第二行 + Ctrl+单击末行 + 复制
-        屏幕第 i 行 == 这几条里的第 i 条     （**精确映射，没有偏移、没有标定**）
-        要保留的就在这一页 -> Ctrl+单击点它
-        翻下一页 -> 再问一次
-    复制核对选中的 == 所有命中的
-    右键 -> 清除其他结果
+    1  滚到顶，单击可见区第 0 行            <- 建立坐标基准、把焦点给列表
+    2  Ctrl+A + Ctrl+C                      <- **一次**拿到全量名单（35 条，有序！）
+    3  按名字匹配 -> 要保留的是第 14、15、16 条
+    4  按**连续段**处理：段首 Ctrl+单击，段内其余用 **Ctrl+Down** 补（纯键盘）
+    5  复制核对 == 正好这几条 -> 右键 -> 清除其他结果
 
-为什么不用"全局名单"
---------------------
-早先的版本先用 ``Ctrl+A`` 拉一份**完整名单**，再把每一条**定位到屏幕上**。
-结果边界情况一个接一个：滚轮一格不是一行（2.37）导致跨页漏读、有行被选中时
-整行变亮导致切不出行、末行不能 Shift+点、最上面压着半行定位不到、
-``Ctrl+A`` 和复制都偶发失效……
+**要保留的条数越少、越集中，动鼠标的次数越少。** 连续的一段只要 1 次鼠标 ——
+因为 ``Ctrl+Down`` 是"移动**并**加选"，按住 Ctrl 连按 Down 就一路加上去了，
+真人也是这么拉选区的。
 
-**而"保留某几种、清掉其余"根本不需要全局名单** —— 眼前这一屏哪行是哪条就够了。
-所以现在**不拉全局名单、不查覆盖率、不标定步长、不依赖 Ctrl+A**。
+为什么从「几何驱动」改成「键盘驱动」
+------------------------------------
+老流程是**逐页读**的：每页点三下（第 0 行 + Shift 倒数第二行 + Ctrl 末行）
+再复制，翻 6 页就是 **18 次单击 + 18 次复制**，鼠标在列表里上下跑；第二趟
+还要滚回顶部按行号重点一遍。观感就是"鼠标在里面乱点"。
+
+而真正的病根是**整套行号映射都建在"认行"上**：实测同一帧、锚点分 1.000 的
+情况下，:func:`~autobot.scanner.find_scan_rows` 能切出 12 行、4 行，也切出过
+1 行。它一歪，翻页步长、"这一页是哪几条"、第二趟的行号全都跟着歪。
+
+实测（见 ``docs/keyboard-flow.md``）发现两件事，把上面这些整个废掉：
+
+* ``Ctrl+A`` + 复制 = **一次拿到全量名单，而且顺序就是列表顺序** ——
+  "要保留的是第几条"直接算得出来，**不需要翻页、不需要逐行问**
+* ``Down``/``Up`` 能移动选区、``Down`` 能走到底（自动滚动）、
+  ``Ctrl+Down`` 移动**并**加选 —— 键盘能走位
+
+于是 v3 **只点"要保留的那几行"**：鼠标动作从 20+ 次降到 3~6 次，
+而且全部落在**同一个 y**（可见区第 0 行）—— 看着就是"滚一滚、点一下"。
+
+坐标怎么来（不认行、不标定滚轮）
+--------------------------------
+* 行高 ``20px``、第 0 行中心在窗口顶下方 ``95px`` —— 量出来的常数
+* "可见区第 0 行是哪一条"会随滚动变，用**可撤销的探针**问出来：
+  ``Ctrl+单击第 0 行`` + 复制 -> 看选区多出来的那条在全量名单里排第几。
+  （``Ctrl+单击`` 是**切换**语义，所以再点一次就撤销了。）
+* 滚轮一格 = ``2.37`` 行（**非整数**），所以滚动只当"大概"用，
+  落点一律靠探针确认 —— **不标定步长**
 
 用法::
 
-    uv run python scripts/keep_and_clear.py --list                      # 先看有哪些名字
+    uv run python scripts/keep_and_clear.py --list                       # 先看有哪些名字
     uv run python scripts/keep_and_clear.py --keep "废弃的古斯塔斯老巢（难度8）"        # 演练
     uv run python scripts/keep_and_clear.py --keep "废弃的古斯塔斯老巢（难度8）" --yes  # 真做
 
 名字怎么匹配
 ------------
-**默认按完整名称精确匹配**（只忽略全角/半角和空格）。名字用 ``--list`` 打出来直接复制。
-拿不准时加 ``--fuzzy`` 退回"按顺序包含"（``废弃老巢`` 也能命中），
+**默认按完整名称精确匹配**（只忽略全角/半角和空格）。名字用 ``--list`` 打出来
+直接复制。拿不准时加 ``--fuzzy`` 退回"按顺序包含"（``废弃老巢`` 也能命中），
 但它**可能命中你没想要的**。
-
-自动化程度
-----------
-全程拟人节奏（见 :mod:`autobot.human`）：鼠标走贝塞尔弧线 + 最小抖动速度剖面 +
-手抖 + 过冲回修，落点在行内随机偏一点，停顿/按住时长全是随机区间 ——
-**没有一处写死的毫秒数**。
 
 安全检查
 --------
 * 默认**演练**，要真做必须显式加 ``--yes``
 * 动手前核对"点击真能送到游戏"（``is_clickable``）
-* 选完先**复制核对**：剪贴板里的必须正好是所有命中的，对不上就中止、不清除
-* 翻页时跟上一页**必须有重叠**（没有就是漏读了，中止）
-* 跑完**清掉残留选区** —— 留着的话下次整行变亮、切不出行
+* 选完先**复制核对**：剪贴板里的必须正好是要保留的那些，对不上就中止、不清除
+* 一条都没命中 -> 中止（不然「清除其他结果」会把列表清空）
+* 跑完清掉残留选区
+
+全程拟人节奏（见 :mod:`autobot.human`）：鼠标走贝塞尔弧线 + 最小抖动速度
+剖面 + 手抖 + 过冲回修（列表内不过冲，见 :data:`~autobot.roster.LIST_PROFILE`），
+停顿/按住时长全是随机区间 —— **没有一处写死的毫秒数**。
 """
 
 from __future__ import annotations
@@ -59,21 +78,25 @@ from pathlib import Path
 sys.path.insert(0, ".")
 
 from autobot.actions import clear_others, grab_frame, scroll_list  # noqa: E402
-from autobot.human import human_pause  # noqa: E402
-from autobot.jdkey import JDKeyDevice  # noqa: E402
+from autobot.human import human_key, human_pause  # noqa: E402
+from autobot.jdkey import JDKeyDevice, Modifier  # noqa: E402
 from autobot.roster import (  # noqa: E402
+    NOTCH_ROWS,
     Anomaly,
     click_row,
     copy_selection,
     ctrl_click_row,
-    page_entries,
-    page_notches,
     reset_selection,
 )
 from autobot.scanner import ScanRow, find_scan_rows  # noqa: E402
 from autobot.ui import WindowFinder  # noqa: E402
 from autobot.vision import Matcher  # noqa: E402
-from autobot.window import find_eve_clients, input_focus, is_clickable  # noqa: E402
+from autobot.window import (  # noqa: E402
+    find_eve_clients,
+    input_focus,
+    is_clickable,
+    restore_window,
+)
 
 PROFILE_DIR = Path("ui_profiles")
 
@@ -178,61 +201,272 @@ def locate_scanner(client, km, finder, *, rng):
         print("  ✅ 激活成功")
         _remember_rect(win)
     else:
-        print("  ❌ 点了一下还是找不到 —— 手动点一下扫描器窗口再重跑")
+        print("  ❌ 点了一下还是找不到 —— 手动点一下扫描器窗口再重试")
     return win
 
-def ensure_rows(
-    client, km, finder, win, *, rng, minimum: int = 3
-) -> list[ScanRow] | None:
-    """切出列表的行。切不出来时**自愈**后重试。
+
+# ---- 坐标：全是量出来的常数，不用认行 -------------------------------------
+
+ROW_H = 20
+"""列表行高（像素）。实测 10 行占 180px，``(273-93)/9 = 20.0``。"""
+
+ROW0_MID = 95
+"""可见区**第 0 行中心**在窗口内的 y。
+
+.. important::
+   这是**中心**，不是顶边。行框只取中心上下各 6px，稳稳落在 20px 的行里 ——
+   曾经把中心当顶边用，``point_in_row`` 的随机落点有一半掉进下一行。
+"""
+
+COL_X1, COL_X2 = 100, 380
+"""名字列在窗口内的横向范围。避开最右边的「信号」箭头，点哪儿都是选整行。"""
+
+FULL_SWEEP = 45
+"""拿全量名单时按多少下 ``Shift+Down``。比列表长就行 —— 越过末尾无害。"""
+
+
+def row_at(win, i: int) -> ScanRow:
+    """造一个行对象（**不认行**，纯按窗口坐标推）。``i`` = 可见区第 i 行。"""
+    mid = win.y + ROW0_MID + i * ROW_H
+    return ScanRow(index=i, top=mid - 6, bottom=mid + 6,
+                   x1=win.x + COL_X1, x2=win.x + COL_X2)
+
+
+def shift_sweep(client, km, n: int, *, rng) -> None:
+    """按住 ``Shift`` 连按 ``Down`` —— **纯键盘的"全选"**。
 
     .. important::
-       **有行处于选中状态时整行都会变亮**，行分隔线就淹没在亮块里，
-       :func:`~autobot.scanner.find_scan_rows` 会切不出行
-       （实测 14 行的列表只切出 1 行）。
+       为什么不用 ``Ctrl+A``：实测它虽然一次就选中全部（复制确实拿到 34 条），
+       但**会把键盘焦点从列表上带走** —— 之后 ``Down`` 不生效、单击也不收敛，
+       列表卡死在"全选"状态，怎么都清不掉（点空白、点列头、再按 Ctrl+A
+       全试过，无效）。
 
-       现在认行靠**绿色分隔线**（颜色特征，高亮糊不掉），一般不会中招；
-       万一切不出来，就拿切到的那一行"点一下再 Ctrl 点一下"把选区清空再试。
+       ``Shift+Down`` 是**列表自己的范围扩选**，焦点不会跑；多了也无害
+       （越过末尾就是停在末尾）。实测 ``Shift+Down ×3`` = 选中 4 条 ✓。
     """
-    rows: list[ScanRow] = []
-    for attempt in range(4):
-        frame = grab_frame(client)
-        w = finder.find_best(frame, "scanner") or win
-        rows = find_scan_rows(frame, w)
-        if len(rows) >= minimum:
-            return rows
-        if not rows:
+    for i in range(n):
+        human_key(km, "downarrow", Modifier.LSHIFT, rng=rng)
+        time.sleep(rng.uniform(0.07, 0.13))
+        if i and i % 12 == 0:
+            human_pause(rng, (0.12, 0.3))     # 隔一段歇一下，别像连发
+    human_pause(rng, (0.35, 0.7))
+
+
+def clear_selection(client, km, win, row, *, rng, attempts: int = 3) -> bool:
+    """清空选区，**并用复制确认真的清了**。
+
+    .. important::
+       整个函数只做两件事：**先滚回顶部，再"单击 + Ctrl+单击"**。
+
+       两个坑都踩过，都写在这儿免得再踩：
+
+       1. **必须先滚回顶部。** ``Shift+Down`` 扫到底之后列表停在底部，而
+          ``row`` 是"列表顶部那个固定位置" —— 在滚到底的状态下那个 y 不是一行，
+          单击会**整下落空**，选区纹丝不动（实测连清 3 次还剩 34 条）。
+       2. **中间不要按任何方向键。** 扫到底之后**当前行是最后那一行**，按一下
+          ``Down`` 会让列表**滚回底部去显示它** —— 于是紧接着的单击又落空了。
+          （我一度以为"多选必须用键盘走位才能打散"，那是错了：单击本身就是
+          替换语义，独立测试里 `滚回顶 -> 单击第0行` 干净地收到 1 条。）
+
+       清完**复制确认**：拿不到内容才算空。残留是后面每一次 ``Ctrl+单击`` 的
+       隐形毒药 —— 选区会越点越多，探针的差集全算错。
+    """
+    scroll_list(client, km, win, 200, rng=rng)
+    scroll_list(client, km, win, 200, rng=rng)
+    human_pause(rng, (0.5, 0.9))
+    for _ in range(attempts):
+        reset_selection(client, km, row, rng=rng)
+        got = copy_selection(km, attempts=2, rng=rng)
+        if not got:
+            return True
+        print(f"    ⚠️ 清了一次还剩 {len(got)} 条选中（{got[0].ident}…）—— 再来一次")
+        human_pause(rng, (0.3, 0.7))
+    return False
+
+
+class ListCursor:
+    """按**序号**操作列表的行 —— 不认行、不标定滚轮。
+
+    **序号** = 列表从头数第几条。``Ctrl+A`` 拿到的全量名单**顺序就是它**。
+
+    核心约定：**要动第 k 条，就先把它滚到"可见区第 0 行"，再点那个固定的 y。**
+    滚了多少格不重要 —— 落点由一次**可撤销的探针**确认::
+
+        Ctrl+单击可见区第 0 行  ->  Ctrl+C  ->  看选区多出来的那条排第几
+            正是第 k 条 -> 探针本身就是"选中"，收工
+            不是第 k 条 -> 再 Ctrl+单击一次撤销，按误差修正后重滚
+
+    因为全量名单**有序**，任何被点到的行都能反查出序号 —— 于是滚动量不需要
+    精确（1 格 = 2.37 行这种非整数关系也无所谓），**行号和屏幕位置也不会脱节**。
+    """
+
+    def __init__(self, client, km, win, full: list[Anomaly], *, rng):
+        self.client = client
+        self.km = km
+        self.win = win
+        self.full = full
+        self.rng = rng
+        self.by_ident = {e.ident: i for i, e in enumerate(full)}
+        self.row0 = row_at(win, 0)
+        self.at_top: int | None = None
+        """可见区第 0 行 = 全量名单的第几条。``None`` = 还不知道。"""
+        self.picked: list[str] = []
+        """**我们确信**已选中的 ident（按点的顺序）。当"复制前"的基准用。"""
+
+    # ---- 基础动作 ----
+    def _copy(self, what: str) -> list[Anomaly] | None:
+        got = copy_selection(self.km, attempts=2, rng=self.rng)
+        if not got:
+            print(f"    ⚠️ {what}：复制没拿到内容")
+        return got
+
+    def _click_row0(self, *, ctrl: bool) -> None:
+        if ctrl:
+            ctrl_click_row(self.client, self.km, self.row0, rng=self.rng)
+        else:
+            click_row(self.client, self.km, self.row0, rng=self.rng)
+        human_pause(self.rng, (0.2, 0.45))
+
+    def scroll_rows(self, rows: int) -> None:
+        """按**行**滚。非整数（1 格 = 2.37 行），所以只是"滚个大概"。"""
+        if rows == 0:
+            return
+        notches = -round(rows / NOTCH_ROWS)
+        if notches == 0:
+            notches = -1 if rows > 0 else 1
+        scroll_list(self.client, self.km, self.win, notches, rng=self.rng)
+        human_pause(self.rng, (0.25, 0.6))
+
+    # ---- 探针 ----
+    def _probe(self, *, collapse: bool) -> int | None:
+        """点一下可见区第 0 行 + 复制，**问出它是全量名单里的第几条**。
+
+        :param collapse: 用哪种点法 —— 这也是本流程最省事的一处设计：
+
+            * ``True`` 用**普通单击**：选区被**替换**成这一条。多选（比如
+              ``Shift+Down`` 扫到底留下的"全选"）会被**一次打散** ——
+              所以**根本不需要"先清空选区"**，单击自己就把这件事做了。
+            * ``False`` 用 ``Ctrl+单击``：**加选**（切换语义）。
+
+        .. important::
+           基准**取自剪贴板**，不用自己的账本。曾经拿"我以为已选中的"做差集，
+           结果上一次跑残留的混进来、差出"多了 3 条"，流程当场卡住。
+           真实选区只有游戏知道。
+        """
+        base = copy_selection(self.km, attempts=2, rng=self.rng) or []
+        before = [e.ident for e in base]
+
+        if collapse:
+            click_row(self.client, self.km, self.row0, rng=self.rng)
+        else:
+            ctrl_click_row(self.client, self.km, self.row0, rng=self.rng)
+        human_pause(self.rng, (0.2, 0.45))
+
+        got = self._copy("探针")
+        if got is None:
             return None
-        if attempt == 0:
-            print(f"  ⚠️ 只切出 {len(rows)} 行 —— 先清掉残留选区再重切…")
-        reset_selection(client, km, rows[0], rng=rng)
-        human_pause(rng, (0.4, 1.1))
-    return rows if len(rows) >= minimum else None
+        after = [e.ident for e in got]
+        added = [i for i in after if i not in before]
+        self.picked = after
+
+        if collapse:
+            # 普通单击 = 替换：选区应当**正好**是这一条
+            if len(after) != 1:
+                print(f"    ⚠️ 探针：单击后选区是 {len(after)} 条，不是 1 条")
+                if not after:
+                    return None
+            ident = after[-1]
+        else:
+            if len(added) != 1:
+                print(f"    ⚠️ 探针：选区不是「刚好多一条」（多了 {len(added)} 条）")
+                if not added:
+                    return None
+                ident = added[-1]
+            else:
+                ident = added[0]
+
+        idx = self.by_ident.get(ident)
+        if idx is None:
+            print(f"    ⚠️ 探针：点到的 {ident} 不在全量名单里 —— 列表变过了？")
+            return None
+        self.at_top = idx
+        return idx
+
+    def undo_probe(self) -> None:
+        """把刚才探针顺手选中的那一条反选掉（``Ctrl+单击`` 是切换语义）。"""
+        ctrl_click_row(self.client, self.km, self.row0, rng=self.rng)
+        human_pause(self.rng, (0.2, 0.45))
+        got = copy_selection(self.km, attempts=2, rng=self.rng) or []
+        self.picked = [e.ident for e in got]     # 以剪贴板为准
+
+    # ---- 主流程 ----
+    def select(self, ordinal: int, *, collapse: bool = False, attempts: int = 4) -> bool:
+        """把第 ``ordinal`` 条**选中**（并且让它落在可见区第 0 行）。
+
+        :param collapse: 见 :meth:`_probe`。**第一段必须传 True** ——
+            那时的选区是 ``Shift+Down`` 扫出来的"全选"，普通单击一次就打散了。
+            后面的段传 False（``Ctrl+单击`` 加选，不能把前面的段冲掉）。
+        """
+        for attempt in range(1, attempts + 1):
+            if self.at_top != ordinal:
+                # 滚到"它应该在可见区第 0 行"的位置（滚多少只是"大概"）
+                self.scroll_rows(ordinal - (self.at_top or 0))
+                if self._probe(collapse=collapse) is None:
+                    return False
+                if self.at_top == ordinal:
+                    return True                      # 点中的正是目标 -> 已选中
+                if not collapse:
+                    self.undo_probe()                # 点错了 -> 撤销
+                if attempt >= attempts:
+                    break
+                continue
+            # 可见区第 0 行就是目标：再问一句确认，它已经在选区里
+            if self._probe(collapse=False) is None:
+                return False
+            return self.at_top == ordinal
+
+        print(f"    ❌ 试了 {attempts} 次都没能把第 {ordinal + 1} 条滚到位置上")
+        return False
+
+    def extend_down(self, n: int) -> None:
+        """**纯键盘**把选区往下加 ``n`` 行（``Ctrl+Down`` = 移动并加选）。
+
+        这是"连续一段"的主力：段首用一次 ``Ctrl+单击`` 选中，剩下的按着 Ctrl
+        连按 Down 就一路加上去了 —— **一个鼠标动作都不用**，看着也最像人
+        （真人就是这么按住 Ctrl 一格格往下拉的）。
+        """
+        for _ in range(n):
+            human_key(self.km, "downarrow", Modifier.LCTRL, rng=self.rng)
+            time.sleep(self.rng.uniform(0.09, 0.16))
+        human_pause(self.rng, (0.25, 0.55))
+        # 序号是已知的 —— 走过的这几条直接记进"已选中"
+        if self.at_top is not None:
+            for k in range(self.at_top + 1, self.at_top + n + 1):
+                if 0 <= k < len(self.full):
+                    self.picked.append(self.full[k].ident)
+            self.at_top += n
 
 
-def probe_above(client, km, rows: list[ScanRow], *, rng) -> tuple[ScanRow, Anomaly] | None:
-    """探一下**最上面那一行上面压着的半行**。
+def runs_of(indices: list[int]) -> list[tuple[int, int]]:
+    """把序号列表切成**连续段** ``(起, 止)``。
 
-    列表滚到顶时，第一条常常被列头挡住一半、只露出下半截 ——
-    它的绿线露不出来，所以 :func:`page_entries` 认不到它。但它**能点**，
-    而"单击一行 + 复制"是精确的，所以直接问它一句。
+    为什么按"段"处理：``Ctrl+Down`` 是**移动并加选** —— 所以**连续的一段可以
+    纯键盘扫下来**（按住 Ctrl 连按 Down）。而 ``Ctrl+单击`` 是唯一的"加一条"
+    鼠标动作。合起来就是：
 
-    返回 ``(那一行的位置, 它的条目)``；上面不是半行就返回 ``None``。
+        **每段只要 1 次鼠标**（落在段首），段内其余的行全部用键盘补。
     """
-    top = rows[0]
-    if top.top - 20 <= 0:
-        return None
-    probe = ScanRow(index=-1, top=top.top - 20, bottom=top.top,
-                    x1=top.x1, x2=top.x2)
-    click_row(client, km, probe, rng=rng)
-    got = copy_selection(km, attempts=2, rng=rng)
-    if got and len(got) == 1:
-        return probe, got[0]
-    return None
+    out: list[tuple[int, int]] = []
+    for i in sorted(indices):
+        if out and i == out[-1][1] + 1:
+            out[-1] = (out[-1][0], i)
+        else:
+            out.append((i, i))
+    return out
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="按名字保留异常，清掉其余的")
+    ap = argparse.ArgumentParser(description="按名字保留异常，清掉其余的（v3 键盘驱动）")
     ap.add_argument("--list", action="store_true",
                     help="只打出列表里**所有条目的完整名字**（复制用），不动游戏")
     ap.add_argument("--keep", default="",
@@ -240,9 +474,6 @@ def main() -> int:
     ap.add_argument("--fuzzy", action="store_true",
                     help="退回「按顺序包含」匹配。**可能命中你没想要的**，优先用完整名称")
     ap.add_argument("--yes", action="store_true", help="真做（不加就是演练）")
-    ap.add_argument("--max-pages", type=int, default=12, help="最多翻几页")
-    ap.add_argument("--notches", type=int, default=0,
-                    help="每翻一页滚几格（负=向下）。0 = 按可见行数自动算（留 4 行重叠）")
     args = ap.parse_args()
 
     patterns = [s.strip() for s in args.keep.split(",") if s.strip()]
@@ -255,9 +486,22 @@ def main() -> int:
         print("没找到 EVE 客户端")
         return 1
     client = clients[0]
+
     if not client.capturable:
-        print("客户端最小化了，先还原")
-        return 1
+        # 最小化的窗口 **DWM 会停止合成**，任何抓屏 API 都拿不到画面，
+        # 所以这里必须先把窗口还原 —— 与其让人手动点，不如自己还原。
+        print("客户端最小化了 —— 自动还原…")
+        restore_window(client.hwnd, activate=True)
+        time.sleep(1.2)
+        clients = find_eve_clients()          # 几何变了，重新取
+        if not clients:
+            print("  ❌ 还原后发现不了客户端")
+            return 1
+        client = clients[0]
+        if not client.capturable:
+            print("  ❌ 还原后还是抓不到画面 —— 手动把游戏窗口点出来再重跑")
+            return 1
+        print("  ✅ 已还原")
 
     finder = WindowFinder.load(PROFILE_DIR)
     matcher = Matcher(str(PROFILE_DIR), scales=(1.0,))
@@ -269,85 +513,58 @@ def main() -> int:
         win = locate_scanner(client, km, finder, rng=rng)
         if win is None:
             return 1
+        print(f"扫描器窗口 ({win.x},{win.y}) {win.w}x{win.h}   锚点分 {win.score:.3f}")
 
-        rows = ensure_rows(client, km, finder, win, rng=rng)
-        if not rows:
-            print("  ❌ 一行都没切出来 —— 中止")
+        anchor = row_at(win, 0)
+        if not is_clickable(client, *anchor.center):
+            print("  ❌ 置顶之后该点仍不属于游戏窗口 —— 点击会静默失效，中止")
             return 1
-        notches = args.notches or page_notches(len(rows))
-        print(f"扫描器窗口 ({win.x},{win.y}) {win.w}x{win.h}   {len(rows)} 行可见")
-        print(f"  翻页步长 {notches} 格（约 {-notches * 2.37:.0f} 行，留 4 行重叠）")
 
-        # **先把选区清干净。** Ctrl+单击是**切换**语义 —— 如果上一次跑（或者演练）
-        # 留下了选中的行，这一跑会把它们又点掉，选出来的东西就不对了。
-        # reset_selection 是"点一下再 Ctrl 点一下"，无论原来选没选中，结果都是空。
+        # ---- 1. 滚到顶 + 把焦点给列表 ----
         print()
-        print("先把选区清干净（Ctrl+单击是切换语义，残留的选中会被反选掉）…")
-        reset_selection(client, km, rows[0], rng=rng)
-        human_pause(rng, (0.3, 0.8))
-
-        # 滚到顶，从第一页开始
         print("滚到列表顶部…")
         scroll_list(client, km, win, 200, rng=rng)
         scroll_list(client, km, win, 200, rng=rng)
+        human_pause(rng, (0.4, 0.8))
 
-        # 最上面可能压着**半行**，先问一句它是谁（早问早好 —— 它会改选区，
-        # 但后面第一次单击就会把选区整个替换掉）
-        peek = probe_above(client, km, rows, rng=rng)
-        if peek is not None:
-            print(f"  上面还压着半行：{peek[1].ident}  {peek[1].name}")
+        # 锚点：普通单击第 0 行。**替换语义** —— 无论之前选了什么，现在都是"只有它"。
+        print("单击可见区第 0 行（建立基准）…")
+        click_row(client, km, anchor, rng=rng)
+        human_pause(rng, (0.3, 0.6))
+        first = copy_selection(km, attempts=2, rng=rng)
+        if not first:
+            print("  ❌ 单击第 0 行后复制不到内容 —— 中止")
+            return 1
+        if len(first) != 1:
+            # 窗口刚获得焦点时第一下单击常被吃掉，选区还是上次残留的那一片。
+            # 不致命（下面 Ctrl+A 会重置、clear_selection 会清干净），但要说一声。
+            print(f"  ⚠️ 单击第 0 行后选区是 {len(first)} 条 —— 这一下多半被"
+                  f"「窗口刚获得焦点」吃掉了，重点一次")
+            click_row(client, km, anchor, rng=rng)
+            human_pause(rng, (0.3, 0.6))
 
-        # ---- 第 1 趟：逐页读，记下每一页是哪几条 ----
+        # ---- 2. Shift+Down 扫到底 + 复制：一次拿到全量名单 ----
         #
-        # ⚠️ **必须分两趟。** `page_entries` 靠"普通单击第 0 行"来立选区 ——
-        # 那是**替换**语义：既会把整页选中（后面的 Ctrl+单击反而把命中的反选掉），
-        # 也会把**上一页已选的整个抹掉**。所以第一趟只读不点。
-        print()
-        print("=" * 78)
-        print("第一趟：逐页读「这一屏是哪几条」")
-        print("=" * 78)
-        pages: list[tuple[list[Anomaly], list[ScanRow]]] = []
-        all_ids: list[Anomaly] = []
-        seen_ids: set[str] = set()
-        prev_key: tuple[str, ...] = ()
-        for page_no in range(1, args.max_pages + 1):
-            frame = grab_frame(client)
-            w = finder.find_best(frame, "scanner") or win
-            rows_now = find_scan_rows(frame, w)
-            if not rows_now:
-                print(f"    第 {page_no} 页 切不出行，停")
-                break
-            got = page_entries(client, km, rows_now, rng=rng)
-            if not got:
-                print(f"    第 {page_no} 页 没读到内容，停")
-                break
-            key = tuple(e.ident for e in got)
-            if key == prev_key:
-                print(f"    第 {page_no} 页 内容跟上一页一样，到底了")
-                break
-            overlap = sum(1 for e in got if e.ident in seen_ids)
-            if page_no > 1 and not overlap:
-                print(f"    第 {page_no} 页 ⚠️ **跟上一页没有重叠 = 中间漏读了** —— 中止")
-                return 1
-            pages.append((got, rows_now))
-            for entry in got:
-                if entry.ident not in seen_ids:
-                    all_ids.append(entry)
-            seen_ids.update(key)
-            prev_key = key
-            hits = sum(1 for e in got if matches(e, patterns, fuzzy=args.fuzzy))
-            print(f"    第 {page_no} 页  {len(got):>2} 行   {got[0].ident}…{got[-1].ident}"
-                  f"   重叠 {overlap} 行   命中 {hits} 条")
-            human_pause(rng, (0.2, 0.6))
-            scroll_list(client, km, win, notches, rng=rng)
+        # ⚠️ **不能用 Ctrl+A**：它虽然一次就全选（复制确实拿到全量），
+        # 但会把**键盘焦点从列表上带走** —— 之后 Down 不生效、单击也不收敛，
+        # 列表卡死在"全选"状态清不掉。Shift+Down 是列表自己的范围扩选，
+        # 焦点不会跑。实测见 scripts/test_clear_all.py。
+        print("按住 Shift 连按 Down 扫到底 + 复制（一次拿全量名单）…")
+        shift_sweep(client, km, FULL_SWEEP, rng=rng)
+        full = copy_selection(km, attempts=3, rng=rng)
+        if not full:
+            print("  ❌ 扫到底 + 复制没拿到内容 —— 中止")
+            clear_selection(client, km, win, anchor, rng=rng)
+            return 1
+        print(f"  全量名单 {len(full)} 条")
 
-        print()
-        print(f"  共翻 {len(pages)} 页 / {len(all_ids)} 条")
+        # ---- 3. 匹配 ----
+        keep_idx = [i for i, e in enumerate(full) if matches(e, patterns, fuzzy=args.fuzzy)]
 
         # ---- --list ----
         if args.list:
             counts: dict[str, int] = {}
-            for entry in all_ids:
+            for entry in full:
                 counts[entry.name] = counts.get(entry.name, 0) + 1
             print()
             print("=" * 78)
@@ -356,134 +573,108 @@ def main() -> int:
             for name, count in counts.items():
                 print(f"  {count:>2}×  {name}")
             print()
-            print(f"  共 {len(all_ids)} 条 / {len(counts)} 种")
-            if counts:
-                print()
-                print("  例（保留其中一种）：")
-                print(f'    uv run python scripts/keep_and_clear.py --keep "{next(iter(counts))}"')
+            print(f"  共 {len(full)} 条 / {len(counts)} 种")
+            print()
+            print("  清理选区…")
+            clear_selection(client, km, win, anchor, rng=rng)
+            if keep_idx:
+                print(f"  要保留哪一种就照抄，例如：")
+                print(f'    uv run python scripts/keep_and_clear.py '
+                      f'--keep "{full[keep_idx[0]].name}"')
             return 0
 
-        # ---- 第 2 趟：滚回去，一行行点出来 ----
-        # 每页要点的行，按 (页号, 行号) 摆好
-        plan: list[tuple[int, int, Anomaly]] = []
-        for page_idx, (entries, _) in enumerate(pages):
-            for entry in entries:
-                if matches(entry, patterns, fuzzy=args.fuzzy):
-                    plan.append((page_idx, entries.index(entry), entry))
-
-        if peek is not None and matches(peek[1], patterns, fuzzy=args.fuzzy):
-            # 最上面压着的那半行：它就在第一页上方，先点它当锚点
-            plan.insert(0, (-1, -1, peek[1]))
-
-        if not plan:
-            print("  ❌ 一条都没命中 —— 中止（不然「清除其他结果」会把列表清空）")
-            return 1
-        if len(plan) == len(all_ids):
-            print("  ⚠️ 全都命中 = 没啥可清，中止")
-            return 1
-
-        want_ids = [e.ident for _, _, e in plan]
-        print()
-        print(f"  要保留 {len(plan)} 条：{'、'.join(want_ids)}")
-        print(f"  （会清掉其余 {len(all_ids) - len(plan)} 条 —— "
-              f"**被清掉的信号要重新扫描才会回来**）")
-
-        check_row = pages[0][1][0]
-        if not is_clickable(client, *check_row.center):
+        # ---- 安全阀 ----
+        if not keep_idx:
             print()
-            print("  ❌ 置顶之后该点仍不属于游戏窗口 —— 点击会静默失效，中止")
+            print("  ❌ 一条都没命中 —— 中止（不然「清除其他结果」会把列表清空）")
+            print("     用 --list 看看列表里到底有哪些名字")
+            clear_selection(client, km, win, anchor, rng=rng)
             return 1
+        if len(keep_idx) == len(full):
+            print("  ⚠️ 全都命中 = 没啥可清，中止")
+            clear_selection(client, km, win, anchor, rng=rng)
+            return 1
+
+        ids = [full[i].ident for i in keep_idx]
+        print()
+        print(f"  要保留 {len(keep_idx)} 条：{'、'.join(ids)}")
+        print(f"  （会清掉其余 {len(full) - len(keep_idx)} 条 —— "
+              f"**被清掉的信号要重新扫描才会回来**）")
 
         if not args.yes:
             print()
             print("=" * 78)
             print("演练结束（没动游戏）")
             print("=" * 78)
-            print("  真做时会先滚回顶部，然后逐行点：")
-            for order, (page_idx, row_no, entry) in enumerate(plan):
-                where = "最上面那半行" if page_idx < 0 else f"第 {page_idx + 1} 页第 {row_no} 行"
-                print(f"    {'单击' if order == 0 else 'Ctrl+单击':<10} {where:<16} {entry.ident}")
+            print("  真做时**每段只动一次鼠标**（段首 Ctrl+单击），段内其余全用键盘补：")
+            for a, b in runs_of(keep_idx):
+                span = f"第 {a + 1}~{b + 1} 条" if b > a else f"第 {a + 1} 条"
+                keys = f"   + Ctrl+Down ×{b - a}" if b > a else ""
+                print(f"    Ctrl+单击 {span:<14} {full[a].ident:<10} {full[a].name}{keys}")
             print("  然后复制核对，对上了才右键 -> 清除其他结果。")
             print()
             print("  确认无误后加 --yes 真做。")
+            print()
+            print("  清理选区…")
+            clear_selection(client, km, win, anchor, rng=rng)
             return 0
 
-        print()
-        print(f"滚回顶部，逐行点出这 {len(plan)} 行…")
-        scroll_list(client, km, win, 200, rng=rng)
-        scroll_list(client, km, win, 200, rng=rng)
-        first = True
-        page_now = 0
-        for page_idx, row_no, entry in plan:
-            if page_idx < 0:
-                click_row(client, km, peek[0], rng=rng)     # 半行，直接点它可见的部分
-                first = False
-                print(f"    单击       最上面那半行      {entry.ident}")
-                continue
-            while page_now < page_idx:
-                scroll_list(client, km, win, notches, rng=rng)
-                page_now += 1
-            frame = grab_frame(client)
-            w = finder.find_best(frame, "scanner") or win
-            rows_now = find_scan_rows(frame, w)
-            if len(rows_now) <= row_no:
-                print(f"  ❌ 第 {page_idx + 1} 页只切出 {len(rows_now)} 行，"
-                      f"行号 {row_no} 对不上 —— 中止")
+        # ---- 4. 逐个选中 ----
+        #
+        # ⚠️ **不需要"先清空选区"。** 扫到底留下的"全选"由**第一段的那次普通单击**
+        # 一次打散（单击 = 替换语义）。以前那个"清空选区"步骤反而是个坑：
+        # 扫到底之后列表停在底部，固定的落点不在行上，清来清去都清不掉。
+        cur = ListCursor(client, km, win, full, rng=rng)
+        runs = runs_of(keep_idx)
+        human_pause(rng, (0.3, 0.7))
+        print(f"  要保留的 {len(keep_idx)} 条分成 {len(runs)} 段"
+              f"（每段 1 次鼠标，段内其余全用键盘）")
+        for n, (a, b) in enumerate(runs, 1):
+            first, last = full[a], full[b]
+            span = f"第 {a + 1}~{b + 1} 条" if b > a else f"第 {a + 1} 条"
+            print(f"  [{n}/{len(runs)}] {span}   {first.ident} … {last.ident}"
+                  f"   {first.name}")
+            # 第一段用普通单击（顺手把"全选"打散），后面的段用 Ctrl+单击（加选）
+            if not cur.select(a, collapse=(n == 1)):
+                print("  ❌ 定位不到这一条 —— 中止（列表原样未动）")
+                clear_selection(client, km, win, cur.row0, rng=rng)
                 return 1
-            row = rows_now[row_no]
-            if first:
-                click_row(client, km, row, rng=rng)
-                first = False
-                print(f"    单击       第 {page_idx + 1} 页第 {row_no} 行   {entry.ident}")
-            else:
-                ctrl_click_row(client, km, row, rng=rng)
-                print(f"    Ctrl+单击  第 {page_idx + 1} 页第 {row_no} 行   {entry.ident}")
+            if b > a:
+                print(f"        段首 1 次 Ctrl+单击，其余 {b - a} 条用 Ctrl+Down 补")
+                cur.extend_down(b - a)
+            human_pause(rng, (0.3, 0.7))
 
-        # 锚点：右键菜单要点在一行已选中的行上
-        if pages:
-            first_page_entries, first_page_rows = pages[0]
-            anchor_row = first_page_rows[0]
-        else:
-            anchor_row = rows[0]
-
-        # ---- 复制核对 ----
+        # ---- 5. 复制核对 ----
         print()
-        print("核对选中内容…")
-        human_pause(rng, (0.4, 1.2))
-        got = copy_selection(km, rng=rng)
-        if not got:
-            print("  ❌ 复制不到内容，核对不了 —— 中止")
+        print("复制核对…")
+        got = copy_selection(km, attempts=3, rng=rng) or []
+        got_ids = sorted(e.ident for e in got)
+        if got_ids != sorted(ids):
+            print(f"  ❌ 对不上！选中的是 {got_ids}")
+            print(f"     期望的是   {sorted(ids)}")
+            print("     列表原样未动，中止。")
+            clear_selection(client, km, win, cur.row0, rng=rng)
             return 1
-        got_ids = [e.ident for e in got]
-        print(f"    选中的是：{'、'.join(got_ids)}")
-        print(f"    应该是：  {'、'.join(want_ids)}")
-        if sorted(got_ids) != sorted(want_ids):
-            print()
-            print("  ❌ **选中的和想要的不一样** —— 中止，不清除。重跑一次。")
-            return 1
-        print("  ✅ 完全一致")
+        print(f"  ✅ 正好是那 {len(got)} 条")
 
-        # ---- 清除其他结果 ----
+        # ---- 6. 右键 -> 清除其他结果 ----
         print()
         print("右键 -> 清除其他结果…")
-        human_pause(rng, (0.5, 1.5))
-        ok = clear_others(client, km, matcher, anchor_row, rng=rng)
-        print(f"  {'✅ 成功' if ok else '❌ 没找到菜单项，没点成'}")
+        clear_others(client, km, matcher, cur.row0, rng=rng)
+        human_pause(rng, (0.5, 1.0))
 
-        if ok:
-            human_pause(rng, (0.6, 1.4))
-            after = find_scan_rows(grab_frame(client), win)
-            print(f"\n  操作后列表还有 {len(after)} 行（应该是 {len(plan)} 行）")
-            left = copy_selection(km, attempts=2, rng=rng)
-            if left:
-                for entry in left:
-                    print(f"    留着 {entry.ident}  {entry.name}")
-            if after:
-                # **必须清掉残留选区**：留着的话下次跑整行变亮，会切不出行
-                print("  清掉残留选区…")
-                reset_selection(client, km, after[0], rng=rng)
-        return 0 if ok else 1
+        print()
+        print("=" * 78)
+        print("完成")
+        print("=" * 78)
+        print("  清掉选区…")
+        clear_selection(client, km, win, cur.row0, rng=rng)
+        print("  剩下的是：")
+        for entry in full:
+            if entry.ident in ids:
+                print(f"    {entry.ident:<10} {entry.name}")
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

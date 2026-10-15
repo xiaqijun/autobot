@@ -14,7 +14,38 @@
   └────────────┴──────┴────────────┘
 
 帧率说明：**上限 = 目标窗口的渲染刷新率**（通常 60fps），实测 60.4fps / 帧间隔 16.69ms。
-多客户端场景务必限帧 —— 1920x1080 一帧就是 8MB，7 个客户端全速会到 3.4GB/s。
+多客户端场景务必限帧 —— 1920x1080 一帧就是 8MB，10 个客户端全速会到 3.7GB/s。
+
+内存说明：**每个抓取器约 12.6MB**（实测）。
+其中只有一小部分是 ``region`` 对应的帧缓冲，**大头是 WGC 为整个窗口分配的 D3D 纹理**
+（原窗口 BGRA 1936x1048 就有 8.1MB，帧池通常 2 个）。
+所以 ``region`` **省不了这块内存**，它只让"拷贝出来的数据"变小。
+按窗口尺寸推算：10 个 1920x1080 客户端约 **130MB 常驻**、单核约 **13% CPU**。
+
+实测数据与完整验证过程见 ``docs/verification.md`` §5。
+
+
+关于 ``windows-capture`` 的接口事实（读过它的源码后确认，不是猜的）
+--------------------------------------------------------------------------
+1. ``frame_handler`` / ``closed_handler`` 是 ``WindowsCapture.__init__`` 里设的
+   **实例属性**，不是类属性（所以 ``hasattr(WindowsCapture, ...)`` 是 False，别被误导）。
+   ``@capture.event`` 只是按函数名分发的语法糖：函数必须叫 ``on_frame_arrived``
+   或 ``on_closed``，否则抛 ``ValueError``。
+   **直接给这两个属性赋值可以绕开命名限制**，本模块就是这么做的。
+
+2. **必须在 ``start_free_threaded()`` 之前设好 handler**，否则它直接抛
+   ``RuntimeError("on_frame_arrived Event Handler Is Not Set")``。
+
+3. ``frame.frame_buffer`` 是 ``(H, W, 4)`` 的 **BGRA 零拷贝视图**，
+   底层是原生内存，回调返回后会被复用 —— **必须复制出去**，否则拿到的是脏数据。
+
+4. ``frame.convert_to_bgr()`` **不是就地转换**，它返回一个新的 ``Frame``，
+   其 buffer 是 ``frame_buffer[:, :, :3]`` 的**视图**（依然零拷贝、依然会失效）。
+   所以别用它，直接自己切 ``[:, :, :3]`` 再 ``np.array(..., copy=True)`` 更清楚。
+
+5. ``start_free_threaded()`` 返回的 ``CaptureControl`` 有
+   ``stop()`` / ``wait()`` / ``is_finished``；接口就绪时会自动处理
+   ``WM_QUIT`` / 会话失效，退出路径不用自己清理消息循环。
 """
 
 from __future__ import annotations
@@ -39,7 +70,10 @@ class WindowGrabber:
     :param hwnd: 目标窗口句柄（HWND）。用句柄而不是窗口名，
         避免"子串匹配抓到标题相似的别的窗口"。
     :param fps: 目标帧率。多客户端场景建议 1~5。
-    :param region: 只保留这块区域（窗口内坐标），大幅省内存和 CPU。
+    :param region: 只保留这块区域（窗口内坐标 ``(x1, y1, x2, y2)``），
+        大幅省内存和 CPU。**越界部分会被静默裁掉**（Python 切片语义），
+        所以拿首帧后用 ``stats['shape']`` 核对一下实际尺寸，
+        别让下游的坐标换算基于错误的前提。
     :param cursor: 是否把鼠标指针画进画面。默认关（指针会挡住目标元素）。
     :param draw_border: 是否保留 WGC 的黄色边框。默认关。
     """
@@ -124,11 +158,23 @@ class WindowGrabber:
         with self._lock:
             return None if self._frame is None else self._frame
 
+    def _age_unlocked(self) -> float:
+        """帧龄（秒）。从没抓到过返回 ``inf``。
+
+        .. warning::
+           **调用方必须已经持有 ``self._lock``。**
+           存在的意义就是给 ``age`` 和 ``stats`` 共用 —— 它俩不能互相调用：
+           ``stats`` 持有锁时再去调 ``age``，就会在同一把锁上二次加锁，
+           而 ``threading.Lock`` 不可重入，**会当场死锁**（本模块第一版就是这么挂的，
+           表现是调用 ``stats`` 后整个进程无声无息地停住）。
+        """
+        return float("inf") if self._stamp == 0.0 else time.monotonic() - self._stamp
+
     @property
     def age(self) -> float:
         """最新一帧距今多少秒；从没抓到过返回 ``inf``。"""
         with self._lock:
-            return float("inf") if self._stamp == 0.0 else time.monotonic() - self._stamp
+            return self._age_unlocked()
 
     @property
     def stats(self) -> dict:
@@ -137,7 +183,8 @@ class WindowGrabber:
                 "hwnd": self.hwnd,
                 "frames": self._count,
                 "shape": self._shape,
-                "age": self.age,
+                # 必须用 _age_unlocked：这里持着锁，不能再走 self.age
+                "age": self._age_unlocked(),
                 "closed": self._closed.is_set(),
                 "region": self.region,
                 "fps": self.fps,

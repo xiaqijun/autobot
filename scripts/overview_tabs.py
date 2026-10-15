@@ -73,7 +73,7 @@ GAP = 10
 （一开始拍脑袋取 16，结果把相邻标签并成了组，7 个标签只切出 3 段。）
 """
 
-MATCH_TOL = 3.0
+MATCH_TOL = 12.0
 """标题签名比对：明显不同的像素占比小于它(%)就认为"是这一页"。"""
 
 
@@ -108,20 +108,32 @@ def title_sig(img):
     return img[TY1:TY2, TX1:TX2]
 
 
+def text_mask(img):
+    """标题那一小块 -> **文字掩膜**（亮的是字，暗的是底）。"""
+    return img.max(axis=2) > 70
+
+
 def sig_diff(a, b) -> float:
-    """两张标题剪影有多少**百分比**的像素明显不同。
+    """两张标题的**文字掩膜**差多少（%，0 = 一模一样）。
 
     .. important::
-       为什么不用"平均像素差"：标题是**深底 + 细字**，两页不同的标题平均
-       下来也就差几个单位 —— 跟"同一页"（实测差 1~26）**混在一起分不开**，
-       自检因此把 6 个页全报成了重复。
+       前两版判据都不够用，原因是同一个：**标题是深底 + 细字**。
 
-       改成"**明显不同的像素占比**"就清楚了：
-         * 同一页：0.0%
-         * 换了页：几个百分点（标题文字不一样，那一块整块变）
+         * "灰度平均差"：不同标题平均下来也只差几个单位，跟同一页分不开
+         * "明显不同的像素占比"（灰度阈值 60）：跃迁和目标都以 ``总览 (✦ ``
+           开头，前十来个字一样，占比不到 1% —— 还是分不开
+
+       **症结是拿"亮度"在比。** 文字真正携带信息的是**形状（哪些像素是字）**，
+       不是它的灰度值。所以先二值化成掩膜，再比两副掩膜的差异：
+
+         * 同一页：掩膜几乎重合 -> 接近 0%
+         * 换了一页：标题的字不一样 -> 差掉一大截（实测几十个百分点）
     """
-    d = np.abs(a.astype(int) - b.astype(int)).max(axis=2)
-    return 100.0 * float((d > 60).mean())
+    ma, mb = text_mask(a), text_mask(b)
+    union = int((ma | mb).sum())
+    if union == 0:
+        return 0.0
+    return 100.0 * float((ma ^ mb).sum()) / float(union)
 
 
 def load_index() -> list[dict]:
@@ -180,20 +192,45 @@ def main() -> int:
             print(f"  [{i}] x {SX1 + a}~{SX1 + b}  宽 {b - a + 1}")
         print()
         index = []
+        sigs: list = []
         for i, (a, b) in enumerate(segs):
             cx = SX1 + (a + b) // 2
             cy = (SY1 + SY2) // 2
-            print(f"  [{i}] 点 ({cx},{cy}) …")
-            with input_focus(client.hwnd):
-                human_move_to(km, cx, cy, tolerance=5, rng=rng)
-                human_click(km, rng=rng)
-                human_pause(rng, (0.45, 0.8))
-            shot = grab(client)
-            sig = title_sig(shot)
-            fname = f"{i:02d}.png"
+            # **点一次，跟已经存下的签名比一比** —— 撞了就是没切成功，重试。
+            # （实测有 1/7 的概率某一次点击不生效：存下来的标题跟上一页一样。
+            #   自检能抓到，但那时候已经晚了 —— 不如当场重试。）
+            sig = None
+            for attempt in range(1, 5):
+                # **重试要挪位置。** 分段边界会随渲染小幅漂移 —— 实测有整段
+                # 偏掉 20 多个像素的时候，于是"段中心"落进了两个标签中间的缝，
+                # 点下去什么都不会发生（连着 3 次都撞同一个签名就是这个原因）。
+                nudge = (0, -8, 8, -16)[min(attempt - 1, 3)]
+                tx = cx + nudge
+                print(f"  [{i}] 第 {attempt} 次点 ({tx},{cy})"
+                      + (f"  （挪 {nudge:+d}）" if nudge else "") + " …")
+                with input_focus(client.hwnd):
+                    human_move_to(km, tx, cy, tolerance=5, rng=rng)
+                    human_click(km, rng=rng)
+                    human_pause(rng, (0.45, 0.8))
+                got = title_sig(grab(client))
+                clash = [(j, sig_diff(got, e_sig))
+                         for j, e_sig in enumerate(sigs) if e_sig is not None]
+                bad = [c for c in clash if c[1] < 12.0]
+                if bad:
+                    print(f"        ⚠️ 跟 [{bad[0][0]}] 的签名一样（差 {bad[0][1]:.1f}%）"
+                          f"—— 这一下没切成功，再点一次")
+                    continue
+                sig = got
+                break
+            if sig is None:
+                print(f"        ❌ 点了 3 次都跟别的页撞签名 —— 这个跳过，"
+                      f"name 留空别用")
+                sig = got
             import cv2
+            fname = f"{i:02d}.png"
             cv2.imwrite(str(TABS_DIR / fname), sig)
-            index.append({"i": i, "x": cx, "name": "", "file": fname})
+            sigs.append(sig)
+            index.append({"i": i, "x": tx, "name": "", "file": fname})
             print(f"       标题签名已存 {fname}")
 
         (TABS_DIR / "index.json").write_text(
@@ -204,17 +241,16 @@ def main() -> int:
         # 这就是上一轮"标签 6 的签名读出来是「目标」"的来源 —— 那一次点击
         # 没切过去，存下了上一页的签名。自动查一遍比事后肉眼看可靠。
         import cv2
-        sigs = [cv2.imread(str(TABS_DIR / f"{e['i']:02d}.png")) for e in index]
         dup = []
         for a in range(len(sigs)):
             for b in range(a + 1, len(sigs)):
-                if sig_diff(sigs[a], sigs[b]) < 1.0:
+                if sig_diff(sigs[a], sigs[b]) < 12.0:
                     dup.append((a, b))
         print()
         if dup:
             print("⚠️ 有标签的标题签名**重复**（那一次点击多半没切成功）：")
             for a, b in dup:
-                print(f"    [{a}] 和 [{b}] 的签名几乎一样")
+                print(f"    [{a}] 和 [{b}] 的签名几乎一样（差 {sig_diff(sigs[a], sigs[b]):.1f}%）")
             print("    -> 重跑一次 --calibrate；还是重复就手动点一下那个标签再看看")
         else:
             print("✅ 自检通过：7 个标签的标题签名**两两都不同**"

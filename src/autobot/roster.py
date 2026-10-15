@@ -77,6 +77,7 @@ from .window import EveClient
 __all__ = [
     "Anomaly",
     "parse_anomalies",
+    "LIST_PROFILE",
     "SENTINEL",
     "NOTCH_ROWS",
     "page_notches",
@@ -237,6 +238,30 @@ CLICK_SETTLE = (0.35, 1.15)
 MOD_CLICK_SETTLE = (0.22, 0.65)
 """修饰键+单击之后的停顿（秒）。"""
 
+LIST_PROFILE = HumanProfile(
+    # 列表里两点之间往往只有几十像素，弧线一大反而像在画圈
+    path_curvature=0.05,
+    # 短距离上抖动要收着点，不然像手抖
+    tremor=0.2,
+    # **列表内不做过冲回修**
+    #
+    # 过冲是 HumanProfile 最"像人"的特征，但它适合"鼠标从屏幕一头
+    # 移到另一头"那种长距离。在 20px 高的列表行里，冲过目标再拉回来
+    # **看起来就是在原地乱抖** —— 实测被人一眼看出来"不像人、在乱动"。
+    overshoot_prob=0.0,
+    # 报文间隔抖动收一点，短距离上更稳
+    interval_jitter=0.25,
+)
+"""**列表内点击**专用的拟人参数。
+
+和通用的 :class:`~autobot.human.HumanProfile` 的区别：长距离移动时
+（弧线、加减速、过冲回修）那些特征越明显越像人；但列表内是**短距离、
+点位密集**的操作，同样的特征反而变成"乱动"。
+
+所以这里：**弧线收敛、不做过冲、抖动减小** —— 轨迹依然不是直线、
+停顿依然随机，但看起来是"看着目标点过去"，而不是"在列表里乱划"。
+"""
+
 
 def point_in_row(
     client: EveClient, row: ScanRow, rng: random.Random
@@ -281,7 +306,7 @@ def click_row(
     .. note::
        整段移动都发生在**按下任何修饰键之前**，所以符合时序铁律。
     """
-    p = profile or HumanProfile()
+    p = profile or LIST_PROFILE
     rng = rng or random.Random()
     human_move_to(km, *point_in_row(client, row, rng), tolerance=5, profile=p, rng=rng)
     human_click(km, profile=p, rng=rng)
@@ -363,7 +388,7 @@ def _mod_click_row(
        :func:`human_click` —— 它有一定概率在松手后补一点尾动，
        那会变成"按住修饰键时移动鼠标"。
     """
-    p = profile or HumanProfile()
+    p = profile or LIST_PROFILE
     rng = rng or random.Random()
 
     human_move_to(km, *point_in_row(client, row, rng), tolerance=5, profile=p, rng=rng)

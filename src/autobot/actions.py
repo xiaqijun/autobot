@@ -114,7 +114,9 @@ def right_click_row(
     """
     from .roster import point_in_row
 
-    p = profile or HumanProfile()
+    from .roster import LIST_PROFILE
+
+    p = profile or LIST_PROFILE
     rng = rng or random.Random()
     human_move_to(km, *point_in_row(client, row, rng), tolerance=5, profile=p, rng=rng)
     time.sleep(rng.uniform(0.12, 0.38))

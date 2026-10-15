@@ -97,6 +97,90 @@ def matches(entry: Anomaly, patterns: list[str], *, fuzzy: bool) -> bool:
     return any(normalize_name(p) == name for p in patterns)
 
 
+LAST_RECT = PROFILE_DIR / "scanner_last.json"
+"""上次找到的扫描器窗口位置。窗口不是活动窗口时，靠它点一下把窗口激活。"""
+
+
+def _remember_rect(win) -> None:
+    try:
+        import json
+        LAST_RECT.write_text(
+            json.dumps({"x": win.x, "y": win.y, "w": win.w, "h": win.h}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _load_rect() -> tuple[int, int, int, int] | None:
+    try:
+        import json
+        # utf-8-sig：PowerShell 写出来的 UTF-8 会带 BOM，普通 utf-8 解析不了
+        data = json.loads(LAST_RECT.read_text(encoding="utf-8-sig"))
+        return int(data["x"]), int(data["y"]), int(data["w"]), int(data["h"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def locate_scanner(client, km, finder, *, rng):
+    """定位扫描器窗口。**找不到时先把它激活再试一次。**
+
+    为什么需要这个
+    --------------
+    ``WindowFinder`` 的锚点是窗口标题栏那组按钮 ``⋮▢—✕``，
+    而 **EVE 只在「活动窗口」上才画那组按钮**。
+    所以窗口明明开着、只是没被点中时，``find_best`` 会返回 ``None`` ——
+    以前这里直接报"没找到扫描器窗口 —— 游戏里把它打开"，**会把人误导**。
+
+    现在用上次记住的位置点它一下（点标题栏那一带，不碰列表），激活后再找。
+    """
+    win = finder.find_best(grab_frame(client), "scanner")
+    if win is not None:
+        _remember_rect(win)
+        return win
+
+    # 低阈值兜底：标题栏布局变了（比如多出「已过滤N个 ▾」这种标签）时
+    # 锚点分数会从 1.000 掉到 0.6 以下，被默认阈值刷掉 —— 但窗口其实开着、也是活动的。
+    #
+    # ⚠️ **不能只看分数挑**：实测同一帧里 (234,39) 得 0.573、(-326,242) 得 0.522，
+    # 而分数会随帧抖动，下一帧就翻过来了（真的那次反而被选掉）。
+    # 所以**拿"能不能切出行"当判据** —— 只有真窗口才切得出列表行。
+    frame = grab_frame(client)
+    try:
+        hits = finder.find(frame, "scanner", max_results=8, threshold=0.35)
+    except TypeError:
+        hits = []
+    for cand in hits:
+        if len(find_scan_rows(frame, cand)) >= 3:
+            print(f"  ⚠️ 锚点分数只有 {cand.score:.2f}（阈值 0.72）—— 标题栏布局多半变过了")
+            print(f"     按低阈值采用: ({cand.x},{cand.y}) {cand.w}x{cand.h}"
+                  f"（用「能切出行」验证过）")
+            print("     建议重跑一次锚点标定脚本，把模板重新截一遍")
+            _remember_rect(cand)
+            return cand
+
+    rect = _load_rect()
+    if rect is None:
+        print("  ❌ 找不到扫描器窗口 —— 游戏里把它打开")
+        return None
+
+    x, y, w, h = rect
+    print("  ⚠️ 找不到扫描器窗口 —— 它多半**不是活动窗口**")
+    print("     （EVE 只在活动窗口上画标题栏按钮，而锚点就是那组按钮）")
+    print(f"     用上次记住的位置点它一下激活: ({x + w // 2}, {y + 10})")
+    km.move_to(*client.to_screen(x + w // 2, y + 10))     # 点标题栏那一带
+    time.sleep(0.15)
+    km.click()
+    time.sleep(rng.uniform(0.6, 1.2))
+
+    win = finder.find_best(grab_frame(client), "scanner")
+    if win is not None:
+        print("  ✅ 激活成功")
+        _remember_rect(win)
+    else:
+        print("  ❌ 点了一下还是找不到 —— 手动点一下扫描器窗口再重跑")
+    return win
+
 def ensure_rows(
     client, km, finder, win, *, rng, minimum: int = 3
 ) -> list[ScanRow] | None:
@@ -182,9 +266,8 @@ def main() -> int:
 
     with input_focus(client.hwnd):
         time.sleep(0.9)
-        win = finder.find_best(grab_frame(client), "scanner")
+        win = locate_scanner(client, km, finder, rng=rng)
         if win is None:
-            print("没找到扫描器窗口 —— 游戏里把它打开")
             return 1
 
         rows = ensure_rows(client, km, finder, win, rng=rng)

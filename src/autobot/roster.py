@@ -60,6 +60,8 @@ __all__ = [
     "Anomaly",
     "parse_anomalies",
     "SENTINEL",
+    "NOTCH_ROWS",
+    "page_notches",
     "click_row",
     "shift_click_row",
     "select_range",
@@ -77,6 +79,36 @@ SENTINEL = "=== autobot sentinel ==="
 """复制前往剪贴板放个哨兵：读到它说明**没复制成功**，
 读到别的才说明游戏真写进来了。不做这一步的话，复制失败时
 读到的还是上一次的旧内容，会被当成成功。"""
+
+NOTCH_ROWS = 2.37
+"""滚轮**一格**大约让列表走几行。实测中位数，**不是 1**。
+
+在一个 34 条、14 行可见的列表上量的::
+
+    滚 1 格  -> 第一行变成第  1 条
+    滚 2 格  -> 第一行变成第  5 条
+    滚 3 格  -> 第一行变成第  7 条
+    滚 5 格  -> 第一行变成第 12 条
+    滚 8 格  -> 第一行变成第 20 条（到底了：34 − 14 = 20）
+
+.. warning::
+   老代码按"一屏 14 行 ≈ 滚 14 格"来翻页（``notches_per_page=-14``），
+   而**一格实际走 2.37 行** —— 滚 10 格就走了 24 行，一屏才 14 行，
+   **每翻一页漏掉 10 行**。实测因此漏读了 8 条，把用户要找的
+   3 个「废弃的古斯塔斯老巢（难度8）」整个跳过去了，
+   然后「清除其他结果」把它们连同别的一起清掉。
+"""
+
+
+def page_notches(visible_rows: int, *, overlap: int = 4) -> int:
+    """翻一页该滚几格。**保证前后两页有重叠**，绝不漏读。
+
+    :param overlap: 希望前后两页重叠几行。默认 4 —— 留够余量，
+        即使滚动量比 :data:`NOTCH_ROWS` 有偏差也不会出现空档。
+    """
+    move = max(1, visible_rows - max(1, overlap))
+    return -max(1, int(round(move / NOTCH_ROWS)))
+
 
 
 @dataclass(frozen=True)
@@ -248,13 +280,17 @@ def read_all(
     rows: list[ScanRow],
     *,
     focus_index: int = 1,
-    attempts: int = 3,
+    expect: float | None = None,
+    attempts: int = 6,
 ) -> list[Anomaly] | None:
     """读**完整列表**（``Ctrl+A`` + 复制）。
 
-    连**没显示出来的**行也会读到 —— 实测一屏 14 行、复制出 35 行。
+    连**没显示出来的**行也会读到 —— 实测一屏 14 行、复制出 34 行。
 
     :param focus_index: 先点第几行让列表拿到焦点。
+    :param expect: 期望条数（一般用滚动条估算的 ``ScrollState.estimated_total``）。
+        **``Ctrl+A`` 偶尔会失效** —— 那时复制出来只有刚点的那一行，
+        靠这个把重试条件定下来。不传就退回"比可见行数多即算成功"。
 
     .. important::
        **必须在任何选择动作之前调用** —— 它要先单击一行。
@@ -263,13 +299,20 @@ def read_all(
     if not rows:
         return None
     click_row(client, km, rows[min(focus_index, len(rows) - 1)])
+    best: list[Anomaly] | None = None
     for _ in range(attempts):
         km.hotkey("a", modifiers=LCTRL)
         time.sleep(0.45)
         got = copy_selection(km, attempts=1)
+        if got and (best is None or len(got) > len(best)):
+            best = got
         if got:
-            return got
-    return None
+            if expect and len(got) >= expect * 0.9:
+                return got
+            if not expect and len(got) > len(rows):
+                return got
+        time.sleep(0.4)
+    return best
 
 
 def page_entries(

@@ -2,7 +2,10 @@
 
 流程::
 
-    逐页问"这一页是哪几条" -> 拼出全量 -> 按名字挑 -> 选中它们 -> 右键 -> 清除其他结果
+    读完整名单（Ctrl+A，重试到条数合理）
+      -> 逐页问"这一页是哪几条"（跟上一页必须有重叠）
+      -> 拼出全量 -> **核对覆盖率：完整名单里每一条都要在某页里找到**
+      -> 按名字挑 -> 选中它们 -> 复制核对 -> 右键 -> 清除其他结果
 
 相比上一版（``select_and_clear.py``，靠模板匹配认站点类型）的好处：
 
@@ -10,14 +13,20 @@
 * **不用维护模板库** —— 有多少种异常都无所谓，换区域也不用重新标
 * **不受 UI 缩放影响**
 
-为什么不靠 ``Ctrl+A``
----------------------
-``Ctrl+A`` + 复制确实能一次拿到**完整列表**（连没显示出来的行也拿到），
-但实测它**偶尔不生效**（复制出来的只有刚点的那一行）。整个流程压在一次按键上太脆。
+⚠️ 为什么要有"覆盖率检查"
+-------------------------
+第一版翻页用了"一屏 14 行 ≈ 滚 14 格"这个**从来没验证过的假设**。
+实测**一格滚轮走 2.37 行**，所以滚 10 格走了 24 行 —— 一屏才 14 行，
+**每翻一页漏掉 10 行**。当时漏读了 8 条，其中包括用户要找的 3 个
+「废弃的古斯塔斯老巢（难度8）」；它们没被读到 -> 没被选中 ->
+跟着"其他结果"一起被「清除其他结果」清掉了。
 
-而 ``单击第0行 + Shift+单击末行 + 复制`` 每次都**正好返回可见行数**（实测 14 行 -> 14 条），
-稳得多。逐页问一遍，拼起来就是全量，还顺便拿到了"每条在第几页第几行"——
-这正是后面要点它时需要的东西。所以干脆不用 ``Ctrl+A``。
+所以现在三道防线：
+
+1. **翻页步长按实测比例算**（:func:`autobot.roster.page_notches`），留 4 行重叠
+2. **每页查重叠** —— 跟上一页没有任何重叠就是有空档，**直接中止**
+3. **动手前查覆盖率** —— 完整名单里每一条都必须落在某一页上，
+   少一条就中止（这条才是真正的兜底，前两条只是让它别失败）
 
 用法::
 
@@ -42,8 +51,8 @@
 一次只能保留**一段**
 -------------------
 实测：``Shift``+单击是"从锚点连到这里"，而普通单击会把选区**整个替换掉** ——
-所以选区永远只有一段。要保留的如果分成不相邻的几段（比如还想留 ``隐秘老巢``），
-本脚本会**拒绝执行**并告诉你分成了几段，免得手一抖把中间不想要的也留下。
+所以选区永远只有一段。要保留的如果分成不相邻的几段，本脚本会**拒绝执行**
+并告诉你分成了几段。
 
 安全检查
 --------
@@ -68,7 +77,9 @@ from autobot.roster import (  # noqa: E402
     Anomaly,
     copy_selection,
     page_entries,
+    page_notches,
     plan_runs,
+    read_all,
     select_range,
 )
 from autobot.scanner import ScanRow, find_scan_rows, read_scrollbar  # noqa: E402
@@ -93,29 +104,35 @@ def scan_pages(
     client,
     km,
     finder,
-    win: "UiWindow",  # noqa: F821
+    win,
     *,
     max_pages: int,
     notches: int,
+    expected: set[str] | None = None,
     verbose: bool = True,
-) -> list[tuple[list[Anomaly], list[ScanRow]]]:
-    """**逐页问**"这一页是哪几条"，返回 ``[(条目, 行), ...]``（按页顺序）。
+) -> tuple[list[tuple[list[Anomaly], list[ScanRow]]], list[int]]:
+    """**逐页问**"这一页是哪几条"，一直翻到**覆盖完整名单**为止。
+
+    :param expected: 完整名单的全部信号 ID。给了就**以它为准决定何时停**。
+    :return: ``(页列表, 有空档的页号列表)``。页列表是 ``[(条目, 行), ...]``。
+        "空档"= 这一页跟前面读到的**没有任何重叠** —— 中间漏了内容。
 
     每页用 ``page_entries``（单击第0行 + Shift+单击末行 + 复制）。
     实测返回条数**正好等于可见行数**，所以页偏移是精确的。
 
-    :param notches: 每翻一页滚几格（负=向下）。**默认比一屏略少**，
-        让前后两页有重叠 —— 这样"一段目标正好卡在页边界上"也能在
-        某一页里完整看到。
-
-    .. note::
-       每页都会把整页选中一次，但真正的选择放在最后做，所以无所谓。
+    .. important::
+       **不要拿滚动条的 ``at_bottom`` 当停止条件。** 实测它在这里不可靠 ——
+       曾经把 34 条的列表估成"共 2 行"，于是翻到第 3 页就以为到底了，
+       少读 2 条，最后被「清除其他结果」顺手清掉。
+       现在的停止条件是"**完整名单里的每一条都见过了**"，滚动条只是提示。
     """
     scroll_list(client, km, win, 200)
     scroll_list(client, km, win, 200)
 
     pages: list[tuple[list[Anomaly], list[ScanRow]]] = []
-    seen: set[tuple[str, ...]] = set()
+    gaps: list[int] = []
+    seen: set[str] = set()
+    prev_key: tuple[str, ...] = ()
     for _ in range(max_pages):
         frame = grab_frame(client)
         w = finder.find_best(frame, "scanner") or win
@@ -127,20 +144,33 @@ def scan_pages(
             if verbose:
                 print("    ⚠️ 这一页没读到内容，停下")
             break
-        key = tuple(e.ident for e in got)
-        if key in seen:
-            break                       # 滚不动了（到底了，或者滚动没生效）
-        seen.add(key)
-        pages.append((got, rows))
-        if verbose:
-            print(f"    第 {len(pages)} 页  {len(got):>2} 行   {got[0].ident}…{got[-1].ident}"
-                  f"   {shorten(got[0].name)} … {shorten(got[-1].name)}")
 
-        st = read_scrollbar(frame, w, rows)
-        if st is not None and st.at_bottom:
+        key = tuple(e.ident for e in got)
+        if key == prev_key:
+            break                       # 滚不动了（到底了，或者滚动没生效）
+
+        ids = list(key)
+        overlap = [i for i in ids if i in seen]
+        gap = bool(pages) and not overlap
+        if gap:
+            gaps.append(len(pages))
+
+        if verbose:
+            note = "  ⚠️ **跟前面没有重叠 = 中间漏读了**" if gap else \
+                   f"  重叠 {len(overlap)} 行"
+            print(f"    第 {len(pages) + 1} 页  {len(got):>2} 行   "
+                  f"{got[0].ident}…{got[-1].ident}{note}")
+
+        pages.append((got, rows))
+        seen.update(ids)
+        prev_key = key
+
+        if expected is not None and expected <= seen:
+            if verbose:
+                print(f"    ✅ 完整名单 {len(expected)} 条已全部见到，不用再翻")
             break
         scroll_list(client, km, w, notches)
-    return pages
+    return pages, gaps
 
 
 def main() -> int:
@@ -149,10 +179,10 @@ def main() -> int:
                     help="要保留的名字（逗号分隔）。**按顺序包含**匹配 —— "
                          "输入「废弃老巢」就能命中「废弃的古斯塔斯老巢（难度8）」")
     ap.add_argument("--yes", action="store_true", help="真做（不加就是演练）")
-    ap.add_argument("--max-pages", type=int, default=8, help="最多翻几页")
-    ap.add_argument("--notches", type=int, default=-10,
-                    help="每翻一页滚几格（负=向下）。默认 -10 比一屏略少，"
-                         "让前后两页**有重叠**，免得目标正好卡在页边界上被跳过")
+    ap.add_argument("--max-pages", type=int, default=12, help="最多翻几页")
+    ap.add_argument("--notches", type=int, default=0,
+                    help="每翻一页滚几格（负=向下）。0 = **按可见行数自动算**"
+                         "（留 4 行重叠），一般不用手填")
     args = ap.parse_args()
 
     patterns = [s.strip() for s in args.keep.split(",") if s.strip()]
@@ -184,31 +214,75 @@ def main() -> int:
         if len(rows) < 3:
             print(f"只切出 {len(rows)} 行，太少，中止")
             return 1
+        st = read_scrollbar(frame, win, rows)
+        est = st.estimated_total if (st and st.scrollable) else float(len(rows))
+        notches = args.notches or page_notches(len(rows))
         print(f"扫描器窗口 ({win.x},{win.y}) {win.w}x{win.h}   {len(rows)} 行可见")
+        print(f"  滚动条估算共 {est:.0f} 行   翻页步长 {notches} 格"
+              f"（约 {-notches * 2.37:.0f} 行，留 4 行重叠）")
 
-        # ---- 1 逐页读 ----
+        # ---- 1 完整名单 ----
         print()
-        print("逐页读列表（每页都问一次「这一页是哪几条」）…")
-        pages = scan_pages(client, km, finder, win,
-                           max_pages=args.max_pages, notches=args.notches)
+        print("读完整名单（Ctrl+A + 复制，重试到条数合理）…")
+        roster = read_all(client, km, rows, expect=est)
+        if not roster:
+            print("  ❌ 没读到。可能列表是空的、或者这一屏点不中")
+            return 1
+        print(f"  ✅ {len(roster)} 条（可见 {len(rows)} 行）")
+
+        # ---- 2 逐页定位 ----
+        print()
+        print("逐页定位（每页问一次「这一页是哪几条」，跟上一页必须有重叠）…")
+        pages, gaps = scan_pages(client, km, finder, win,
+                                 max_pages=args.max_pages, notches=notches,
+                                 expected={e.ident for e in roster})
         if not pages:
             print("  ❌ 一页都没读到")
+            return 1
+        if gaps:
+            print()
+            print(f"  ❌ 第 {', '.join(str(g + 1) for g in gaps)} 页跟前面**没有重叠** ——"
+                  f" 中间漏读了内容。中止。")
+            print("     调小步长重试：--notches " + str(max(1, -notches) - 2))
             return 1
 
         # 拼出全量（页之间有重叠，按信号 ID 去重，顺序保留）
         order: list[Anomaly] = []
         seen_ids: set[str] = set()
-        located: dict[str, tuple[int, int]] = {}      # 信号 ID -> (页号, 页内行号)
+        located: dict[str, tuple[int, int]] = {}
         for page_no, (entries, _rows) in enumerate(pages):
             for row_no, entry in enumerate(entries):
                 located.setdefault(entry.ident, (page_no, row_no))
                 if entry.ident not in seen_ids:
                     seen_ids.add(entry.ident)
                     order.append(entry)
-        print(f"  ✅ 共 {len(order)} 条（翻了 {len(pages)} 页）")
+        print(f"  ✅ 翻页共看到 {len(order)} 条")
 
-        # ---- 2 按名字挑 ----
-        want = [i for i, e in enumerate(order)
+        # ---- 3 覆盖率检查（真正的兜底）----
+        print()
+        print("=" * 78)
+        print("覆盖率检查：完整名单里的每一条，都要在翻过的页里找到")
+        print("=" * 78)
+        missing = [e for e in roster if e.ident not in seen_ids]
+        print(f"  完整名单 {len(roster)} 条   翻页看到 {len(order)} 条   "
+              f"对不上 {len(missing)} 条")
+        if missing:
+            print()
+            print("  ❌ **有条目没在翻页里出现** —— 说明翻页漏读了，中止。")
+            for entry in missing:
+                print(f"       {entry.ident:<9} {entry.name}")
+            print()
+            print("  （这正是第一版的 bug：步长按没验证过的假设算，"
+                  "每页漏掉 10 行，")
+            print("    漏掉的那些没被选中，最后跟着「清除其他结果」一起被清掉了）")
+            return 1
+        print("  ✅ 一条不漏")
+
+        # 以完整名单为准（顺序、条数都信它），位置从翻页结果里取
+        roster = list(roster)
+
+        # ---- 4 按名字挑 ----
+        want = [i for i, e in enumerate(roster)
                 if any(is_subsequence(p, e.name) for p in patterns)]
         print()
         print("=" * 78)
@@ -216,60 +290,60 @@ def main() -> int:
         print("=" * 78)
         print(f"  {'#':>3}  {'信号':<9} {'名字':<30} {'页':>2} {'行':>3}  处理")
         print("  " + "-" * 66)
-        for i, entry in enumerate(order):
+        for i, entry in enumerate(roster):
             keep = i in want
             page_no, row_no = located.get(entry.ident, (-1, -1))
             print(f"  {i:>3}  {entry.ident:<9} {shorten(entry.name, 28):<30} "
                   f"{page_no + 1:>2} {row_no:>3}  {'**保留**' if keep else '清除'}")
         print()
         print(f"  命中 {len(want)} 条："
-              f"{'、'.join(order[i].ident for i in want) or '（一条都没有）'}")
+              f"{'、'.join(roster[i].ident for i in want) or '（一条都没有）'}")
 
         if not want:
             print()
             print("  ❌ 一条都没命中 —— 中止（不然「清除其他结果」会把列表清空）")
             return 1
-        if len(want) == len(order):
+        if len(want) == len(roster):
             print()
             print("  ⚠️ 全都命中 = 没啥可清，中止")
             return 1
 
-        # ---- 3 分段检查 ----
+        # ---- 5 分段检查 ----
         runs = plan_runs(want)
         print()
         if len(runs) > 1:
             print(f"  ⚠️ 命中的是 **{len(runs)} 段**，但它们不相邻：")
             for start, end in runs:
                 print(f"      #{start}~#{end}  " +
-                      "、".join(order[i].ident for i in range(start, end + 1)))
+                      "、".join(roster[i].ident for i in range(start, end + 1)))
             print()
             print("  实测普通单击会把选区整个替换掉、Shift+单击只能从锚点连一段，")
             print("  所以**选区永远只有一段** —— 硬选的话中间不想要的也会被留下。")
-            print("  -> 中止。要么 --keep 只给一段，要么分几次做。")
+            print("  -> 中止。要么 --keep 只给一段，要么等「多段支持」做好。")
             return 1
         run_start, run_end = runs[0]
 
-        # ---- 4 找一页能完整容纳这一段（页之间有重叠，一般都能找到）----
-        target: tuple[int, int, int] | None = None    # (页号, 起始行, 结束行)
+        # ---- 6 找一页能完整容纳这一段 ----
+        target: tuple[int, int, int] | None = None
         for page_no, (entries, _rows) in enumerate(pages):
             ids = [e.ident for e in entries]
-            start_id, end_id = order[run_start].ident, order[run_end].ident
+            start_id, end_id = roster[run_start].ident, roster[run_end].ident
             if start_id in ids and end_id in ids:
                 first, last = ids.index(start_id), ids.index(end_id)
-                if first >= 0 and last >= first:
+                if last >= first:
                     target = (page_no, first, last)
                     break
         if target is None:
             print()
-            print("  ❌ 没有任何一页能**完整**容纳这一段（跨页太长）")
-            print("     把滚动位置调一下再跑，或者手动选")
+            print("  ❌ 没有任何一页能**完整**容纳这一段")
             return 1
         page_no, first_row_no, last_row_no = target
         print(f"  命中的是一整段：全量第 {run_start}~{run_end} 条 ✅")
         print(f"  它完整落在**第 {page_no + 1} 页**的第 {first_row_no}~{last_row_no} 行")
+        print(f"  （会清掉其余 {len(roster) - len(want)} 条 —— "
+              f"**被清掉的信号要重新扫描才会回来**）")
 
         start_row = pages[page_no][1][first_row_no]
-        end_row = pages[page_no][1][last_row_no]
         if not is_clickable(client, *start_row.center):
             print()
             print("  ❌ 置顶之后该点仍不属于游戏窗口 —— 点击会静默失效，中止")
@@ -287,13 +361,13 @@ def main() -> int:
             print("  确认无误后加 --yes 真做。")
             return 0
 
-        # ---- 5 滚到那一页并选中 ----
+        # ---- 7 滚到那一页并选中 ----
         print()
         print(f"滚到第 {page_no + 1} 页…")
         scroll_list(client, km, win, 200)
         scroll_list(client, km, win, 200)
         for _ in range(page_no):
-            scroll_list(client, km, win, args.notches)
+            scroll_list(client, km, win, notches)
 
         frame = grab_frame(client)
         w = finder.find_best(frame, "scanner") or win
@@ -308,14 +382,14 @@ def main() -> int:
         print(f"  单击第 {start_row.index} 行、Shift+单击第 {end_row.index} 行…")
         select_range(client, km, start_row, end_row)
 
-        # ---- 6 复制核对 ----
+        # ---- 8 复制核对 ----
         print("  核对选中内容…")
         picked = copy_selection(km)
         if not picked:
             print("  ❌ 复制不到内容，核对不了 —— 中止")
             return 1
         picked_ids = [e.ident for e in picked]
-        want_ids = [order[i].ident for i in want]
+        want_ids = [roster[i].ident for i in want]
         print(f"    选中的是：{'、'.join(picked_ids)}")
         print(f"    应该是：  {'、'.join(want_ids)}")
         if picked_ids != want_ids:
@@ -325,7 +399,7 @@ def main() -> int:
             return 1
         print("  ✅ 完全一致")
 
-        # ---- 7 清除其他结果 ----
+        # ---- 9 清除其他结果 ----
         print()
         print("右键 -> 清除其他结果…")
         ok = clear_others(client, km, matcher, start_row)

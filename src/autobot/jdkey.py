@@ -425,6 +425,33 @@ class JDKeyDevice:
         """同按多个键（最多 6 个），例如 ``hotkey("KEY_LCTRL", "KEY_LSHIFT", "KEY_ESC")``。"""
         self.keyboard(mode, modifiers, list(keys))
 
+    def modifier_down(self, *mods: Modifier | int) -> None:
+        """**按住**修饰键（Ctrl / Shift / Alt / Win）并保持。
+
+        .. important::
+           必须用 ``Mode.MANUAL`` —— 其他模式会**自动弹起**。
+           实测：``MANUAL`` 下发的 Ctrl 能保持住，之后点鼠标就是 Ctrl+单击；
+           ``AUTO_10MS`` 发同样的报文，点下去只算普通左键（实测确认）。
+
+           用法（Ctrl+单击多选）::
+
+               km.modifier_down(Modifier.LCTRL)
+               try:
+                   for row in rows:
+                       km.move_to(*screen_of(row))
+                       km.click()
+               finally:
+                   km.modifier_up()
+        """
+        value = 0
+        for m in mods:
+            value |= int(m)
+        self.keyboard(Mode.MANUAL, value, [])
+
+    def modifier_up(self) -> None:
+        """松开所有修饰键。"""
+        self.keyboard(Mode.MANUAL, 0, [])
+
     def type_text(self, text: str, *, interval: float = 0.03) -> None:
         """以自动弹起模式输入一段可见 ASCII 文本。
 

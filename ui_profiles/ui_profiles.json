@@ -1,0 +1,12 @@
+{
+  "scanner": {
+    "anchor": "scanner_anchor.png",
+    "right_inset": 3,
+    "top_inset": 5,
+    "size": [
+      446,
+      424
+    ],
+    "threshold": 0.75
+  }
+}

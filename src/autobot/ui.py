@@ -45,8 +45,13 @@ from .vision import FrameView, Matcher, Match
 __all__ = [
     "UiWindow",
     "WindowFinder",
+    "ButtonCluster",
     "derive_anchor",
+    "find_window_buttons",
+    "anchor_from_cluster",
     "DEFAULT_ANCHOR_INSET",
+    "DEFAULT_CLUSTER_MARGIN",
+    "DEFAULT_CLUSTER_TO_WINDOW",
 ]
 
 DEFAULT_ANCHOR_INSET: tuple[int, int, int, int] = (97, 5, 3, 31)
@@ -180,6 +185,202 @@ def derive_anchor(
     return np.array(image[y1:y2, x1:x2], copy=True)
 
 
+# ---------------------------------------------------------------- 按钮组
+
+BTN_BRIGHT = 140
+"""判定"按钮像素"的灰度阈值。实测按钮在 140~255，标题栏底色在 18~25。"""
+
+BTN_GAP_RANGE = (19, 32)
+"""相邻按钮的**中心距**范围（像素）。
+
+实测恒为 24~25px。下界放到 19 是为了容忍 UI 缩放（80% 时约 19.2），
+上界 32 容忍 125%（30）。收这么紧是必要的：放到 16 会放进间距 17.3 的假阳性
+（列表文字凑出来的"等距"图案）。
+"""
+
+
+@dataclass(frozen=True)
+class ButtonCluster:
+    """一组窗口按钮（``⋮ ▢ — ✕``）的位置。坐标是**画面坐标**。"""
+
+    x: int
+    y: int
+    w: int
+    h: int
+    buttons: int
+    spacing: float
+
+    @property
+    def rect(self) -> tuple[int, int, int, int]:
+        return self.x, self.y, self.w, self.h
+
+    @property
+    def right(self) -> int:
+        return self.x + self.w
+
+    @property
+    def bottom(self) -> int:
+        return self.y + self.h
+
+    def __repr__(self) -> str:
+        return (f"ButtonCluster(({self.x},{self.y}) {self.w}x{self.h}, "
+                f"{self.buttons} 个按钮, 间距 {self.spacing:.1f})")
+
+
+def find_window_buttons(
+    frame: FrameView | np.ndarray,
+    *,
+    threshold: int = BTN_BRIGHT,
+    min_buttons: int = 4,
+    max_spacing_dev: float = 2.0,
+    region: tuple[int, int, int, int] | None = None,
+) -> list[ButtonCluster]:
+    """自动找出画面里所有 EVE 窗口的标题栏按钮组。
+
+    这个检测器**与客户端语言无关**，也不需要事先知道窗口在哪 ——
+    它找的是"一排间距规则的小亮块"这个结构特征。
+
+    实测要过三道关才准：
+
+    · ``min_buttons=4`` —— EVE 窗口恒定是 ``⋮ ▢ — ✕`` 四个。
+      放到 3 的话，列表里的文字会大量命中（实测有 26 个假阳性）。
+    · **中心距**而不是边缘间隙 —— 四个按钮宽度不同（3/12/12/10），
+      边缘间隙是 16/12/13 看着毫无规律，中心距才是恒定的 24。
+    · **间距一致性** ``max_spacing_dev`` —— 真按钮的间距偏差在 0.5px 以内，
+      文字凑出来的"等距"偏差大得多。
+
+    ``⋮`` 是三个竖排的小点，会先合并成一个按钮再参与判断
+    （不合并的话那 3 个点 x 相同，会把整串打断）。
+
+    :param region: 只在这一块里找（``(x1, y1, x2, y2)``）。
+    """
+    image = frame.image if isinstance(frame, FrameView) else frame
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    ox = oy = 0
+    if region is not None:
+        x1, y1, x2, y2 = region
+        gray = gray[y1:y2, x1:x2]
+        ox, oy = x1, y1
+    if gray.size == 0:
+        return []
+
+    mask = (gray > threshold).astype(np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+
+    # 先筛掉太大/太小的块：文字笔画和噪点都不要
+    blobs: list[tuple[int, int, int, int]] = []
+    for i in range(1, count):
+        bx, by, bw, bh, area = (int(stats[i, k]) for k in range(5))
+        if bw > 30 or bh > 30 or area < 2 or area > 400:
+            continue
+        blobs.append((bx, by, bw, bh))
+    if not blobs:
+        return []
+
+    # 按 y 分行。**参照必须是每行的第一个块**，不能用"这一行当前的范围" ——
+    # 用范围当参照会链式扩散：43 的块能一路把 757 的块也串进来
+    # （实测这么写会产出高度 714 的"按钮行"）。
+    blobs.sort(key=lambda b: (b[1] + b[3] / 2, b[0]))
+    rows: list[list[tuple[int, int, int, int]]] = []
+    for blob in blobs:
+        cy = blob[1] + blob[3] / 2
+        for row in rows:
+            ref_cy = row[0][1] + row[0][3] / 2
+            if abs(cy - ref_cy) <= 8:
+                row.append(blob)
+                break
+        else:
+            rows.append([blob])
+
+    out: list[ButtonCluster] = []
+    for row in rows:
+        # 合并 x 范围重叠的块 —— ⋮ 是三个竖排的点，得当成一个按钮
+        row.sort(key=lambda b: b[0])
+        merged: list[list[int]] = []
+        for bx, by, bw, bh in row:
+            if merged and bx <= merged[-1][0] + merged[-1][2] + 4:
+                m = merged[-1]
+                m[2] = max(m[0] + m[2], bx + bw) - m[0]
+                m[3] = max(m[1] + m[3], by + bh) - m[1]
+                m[1] = min(m[1], by)
+            else:
+                merged.append([bx, by, bw, bh])
+        if len(merged) < min_buttons:
+            continue
+
+        # 在合并后的按钮里找"间距规则"的最长连续段。
+        # **用中心距而不是边缘间隙** —— 四个按钮宽度不同（3/12/12/10），
+        # 边缘间隙会变成 16/12/13，看着毫无规律；而中心距恒为 24。
+        def centre(i: int) -> float:
+            return merged[i][0] + merged[i][2] / 2
+
+        best: list[int] = [0]
+        run: list[int] = [0]
+        for i in range(1, len(merged)):
+            gap = centre(i) - centre(i - 1)
+            if BTN_GAP_RANGE[0] <= gap <= BTN_GAP_RANGE[1]:
+                run.append(i)
+            else:
+                if len(run) > len(best):
+                    best = run
+                run = [i]
+        if len(run) > len(best):
+            best = run
+        if len(best) < min_buttons:
+            continue
+
+        gaps = [centre(best[i]) - centre(best[i - 1]) for i in range(1, len(best))]
+        mean_gap = sum(gaps) / len(gaps)
+        dev = max(abs(g - mean_gap) for g in gaps)
+        if dev > max_spacing_dev:
+            continue  # 间距不规整，是文字凑出来的
+
+        picked = [merged[i] for i in best]
+        x0 = min(b[0] for b in picked)
+        y0 = min(b[1] for b in picked)
+        x1 = max(b[0] + b[2] for b in picked)
+        y1 = max(b[1] + b[3] for b in picked)
+        out.append(ButtonCluster(
+            x=x0 + ox, y=y0 + oy, w=x1 - x0, h=y1 - y0,
+            buttons=len(picked), spacing=mean_gap,
+        ))
+    out.sort(key=lambda c: (-c.buttons, c.spacing))
+    return out
+
+
+DEFAULT_CLUSTER_MARGIN: tuple[int, int, int, int] = (6, 7, 8, 6)
+"""锚点相对按钮组的外扩量 ``(左, 上, 右, 下)``。
+
+不能只框住按钮本身 —— 要留一点余量，否则窗口位置差一两个像素就会切掉按钮的边缘。
+"""
+
+DEFAULT_CLUSTER_TO_WINDOW: tuple[int, int] = (11, 12)
+"""按钮组到窗口边界的距离 ``(右间距, 上间距)``。
+
+实测：按钮组最右 782 时窗口右边界 793（差 11）；按钮组最上 43 时窗口上边界 31（差 12）。
+"""
+
+
+def anchor_from_cluster(
+    frame: FrameView | np.ndarray,
+    cluster: ButtonCluster,
+    *,
+    margin: tuple[int, int, int, int] = DEFAULT_CLUSTER_MARGIN,
+) -> np.ndarray:
+    """从检测到的按钮组裁出锚点。"""
+    image = frame.image if isinstance(frame, FrameView) else frame
+    h, w = image.shape[:2]
+    ml, mt, mr, mb = margin
+    x1, y1 = cluster.x - ml, cluster.y - mt
+    x2, y2 = cluster.right + mr, cluster.bottom + mb
+    if not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h):
+        raise ValueError(
+            f"由按钮组 {cluster.rect} 和余量 {margin} 推出的锚点 "
+            f"({x1},{y1})-({x2},{y2}) 超出画面 {w}x{h}"
+        )
+    return np.array(image[y1:y2, x1:x2], copy=True)
+
+
 class WindowFinder:
     """按锚点模板在画面里定位游戏内窗口。
 
@@ -256,6 +457,39 @@ class WindowFinder:
             right_inset=right_off,
             top_inset=top_off,
             size=(ww, wh),
+            threshold=threshold,
+        )
+        return anchor
+
+    def add_from_cluster(
+        self,
+        name: str,
+        frame: FrameView | np.ndarray,
+        cluster: ButtonCluster,
+        *,
+        size: tuple[int, int],
+        margin: tuple[int, int, int, int] = DEFAULT_CLUSTER_MARGIN,
+        gap: tuple[int, int] = DEFAULT_CLUSTER_TO_WINDOW,
+        threshold: float = 0.75,
+    ) -> np.ndarray:
+        """用一个**自动检测到的按钮组**建档 —— **不需要事先知道窗口在哪**。
+
+        这是最省事的标定方式：``find_window_buttons`` 找到按钮组，
+        锚点和窗口位置都从它推出来。窗口被拖到哪都行。
+
+        :param size: 窗口宽高。一个锚点只能定位右上角，**感知不到窗口尺寸**，
+            所以尺寸必须由调用方给（实测探针扫描器约 446x424，
+            随列表行数变化）。
+        """
+        image = frame.image if isinstance(frame, FrameView) else frame
+        ml, mt, mr, mb = margin
+        anchor = anchor_from_cluster(image, cluster, margin=margin)
+        # 窗口右边界 = 按钮组右侧 + gap[0]；锚点右边界 = 按钮组右侧 + mr
+        self.add(
+            name, anchor,
+            right_inset=gap[0] - mr,
+            top_inset=gap[1] - mt,
+            size=size,
             threshold=threshold,
         )
         return anchor

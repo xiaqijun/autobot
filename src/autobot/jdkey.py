@@ -277,6 +277,9 @@ class JDKeyDevice:
         """
         self._dev: hid.device | None = None
         self._path = path
+        # 当前按住的鼠标键（位掩码）。move() 必须把它带上 ——
+        # 否则一移动就等于松开了按键，拖拽会完全失效。
+        self._held: int = 0
         self._open(open_timeout)
 
     # ------------------------------------------------------------------ 打开
@@ -440,18 +443,30 @@ class JDKeyDevice:
 
         .. warning::
            ``buttons`` 是**状态**而非事件：按下后不再次发送就不会弹起。
+
+           本方法会记下这个状态（:attr:`held_buttons`），
+           后续 :meth:`move` 发的报文会自动带上它 —— 这是拖拽能成立的前提。
         """
+        self._held = int(buttons)
         self._write_body(build_mouse_report(buttons, dx, dy))
 
     def move(self, dx: int, dy: int, *, step_delay: float = 0.0) -> None:
         """相对移动鼠标，自动把超出 ±127 的位移拆成多步。
 
+        **会保持当前按住的鼠标键**（:attr:`held_buttons`）——
+        所以 ``button_down()`` 之后调它可以拖拽。
+
         .. note::
            这是**开环**移动：报文里写的位移不等于屏幕像素（受 Windows
            指针加速影响）。需要落到确定坐标请用 :meth:`move_to`。
+
+        .. note::
+           早先这里写的是 ``self.mouse(0, sx, sy)`` —— 每发一个移动报文
+           就把按键状态清零，于是 ``button_down()`` 之后一移动就等于松开了，
+           **拖拽整个不成立**，而且不报任何错（只是窗口不动）。
         """
         for sx, sy in _split_move(dx, dy):
-            self.mouse(0, sx, sy)
+            self.mouse(self._held, sx, sy)
             if step_delay:
                 time.sleep(step_delay)
 
@@ -565,18 +580,44 @@ class JDKeyDevice:
         *,
         hold: float = 0.05,
     ) -> None:
-        """按下并松开一个鼠标键。"""
-        self.mouse(button)
+        """按下并松开一个鼠标键。**不影响其他已按住的键。**"""
+        pressed = self._held | int(button)
+        self.mouse(pressed)
         time.sleep(hold)
-        self.mouse(0)
+        self.mouse(pressed & ~int(button))
+
+    @property
+    def held_buttons(self) -> int:
+        """当前按住的鼠标键（位掩码）。"""
+        return self._held
 
     def button_down(self, button: MouseButton = MouseButton.LEFT) -> None:
-        """按下鼠标键并保持。"""
-        self.mouse(button)
+        """按下鼠标键并保持。之后调 :meth:`move` / :meth:`move_to` 就是拖拽。"""
+        self.mouse(self._held | int(button))
 
     def button_up(self) -> None:
         """松开所有鼠标键。"""
         self.mouse(0)
+
+    def drag_to(
+        self,
+        x: int,
+        y: int,
+        *,
+        button: MouseButton = MouseButton.LEFT,
+        hold: float = 0.15,
+    ) -> None:
+        """**按住**鼠标键拖到绝对坐标（拖窗口、拖物品、拖航线都用它）。
+
+        :param hold: 按下之后、开始移动之前的停顿。太短的话有些界面
+            会把"按下"和"移动"当成两次独立事件，不认这是拖拽。
+        """
+        self.button_down(button)
+        try:
+            time.sleep(hold)
+            self.move_to(x, y)
+        finally:
+            self.button_up()
 
     # ------------------------------------------------------------------ 拟人化
 

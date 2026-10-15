@@ -40,8 +40,10 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
+from typing import Iterator
 
 __all__ = [
     "TRINITY_CLASS",
@@ -55,6 +57,9 @@ __all__ = [
     "is_minimized",
     "restore_window",
     "minimize_window",
+    "raise_window",
+    "window_at",
+    "is_clickable",
     "find_occluders",
     "ensure_dpi_awareness",
     "dpi_awareness",
@@ -72,6 +77,10 @@ TRINITY_CLASS = "trinityWindow"
 _GW_HWNDPREV = 3
 _DWMWA_EXTENDED_FRAME_BOUNDS = 9
 _SW_MINIMIZE, _SW_SHOWNOACTIVATE, _SW_RESTORE = 6, 4, 9
+_HWND_TOP = 0
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_SWP_NOSIZE, _SWP_NOMOVE, _SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
 
 
 class WindowError(RuntimeError):
@@ -98,6 +107,11 @@ if sys.platform == "win32":
     _user32.GetWindow.restype = wintypes.HWND
     _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     _user32.ShowWindow.restype = wintypes.BOOL
+    _user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    _user32.SetWindowPos.restype = wintypes.BOOL
     _user32.GetDpiForWindow.argtypes = [wintypes.HWND]
     _user32.GetDpiForWindow.restype = wintypes.UINT
     _dwmapi.DwmGetWindowAttribute.argtypes = [
@@ -426,6 +440,105 @@ def minimize_window(hwnd: int) -> None:
     if sys.platform != "win32":
         raise WindowError("仅支持 Windows")
     _user32.ShowWindow(wintypes.HWND(hwnd), _SW_MINIMIZE)
+
+
+def raise_window(hwnd: int, *, activate: bool = False) -> None:
+    """把窗口提到最前面，**保证鼠标输入能送到**。
+
+    .. note::
+       **这不是"为了好看"，而是鼠标输入能不能送到的前提。**
+
+       实测确认过一条根本约束：**抓屏能穿透遮挡，鼠标输入不能。**
+
+       · ``WGC`` 抓的是窗口自己的合成表面 —— 被盖住照样抓得到（已实测：
+         盖板铺满时 dxcam 看到 100% 洋红、WGC 看到 0%）。
+       · 但**鼠标点击会落在屏幕上最顶层的那个窗口上**。
+         实测：游戏窗口被 OpenCode 盖住时，点击全部送到了 OpenCode，
+         游戏里一点反应都没有（拖动 8 轮窗口纹丝不动）。
+
+       所以多客户端自动化的核心调度动作是：**观察（谁都能看）→ 置顶 → 操作**。
+
+    .. warning::
+       实测 ``SetWindowPos(HWND_TOP)`` **会返回成功但实际提不上去**
+       （前台窗口属于别的进程时被挡住）。必须用 ``HWND_TOPMOST``，代价是
+       窗口会带上 ``WS_EX_TOPMOST`` 样式 —— **用完请调 :func:`drop_topmost` 撤销**，
+       否则它会把所有窗口都压在下面（包括任务栏）。
+
+    :param activate: 是否同时激活它。默认否 —— 抢焦点会打断用户。
+        但有些界面不激活就不接受输入，那种情况传 ``True``。
+    """
+    if sys.platform != "win32":
+        raise WindowError("仅支持 Windows")
+    flags = _SWP_NOSIZE | _SWP_NOMOVE
+    if not activate:
+        flags |= _SWP_NOACTIVATE
+    if not _user32.SetWindowPos(
+        wintypes.HWND(hwnd), wintypes.HWND(_HWND_TOPMOST), 0, 0, 0, 0, flags
+    ):
+        raise WindowError(f"SetWindowPos 失败: {ctypes.get_last_error()}")
+
+
+def drop_topmost(hwnd: int) -> None:
+    """撤销 :func:`raise_window` 加的"总在最前"样式。"""
+    if sys.platform != "win32":
+        raise WindowError("仅支持 Windows")
+    if not _user32.SetWindowPos(
+        wintypes.HWND(hwnd), wintypes.HWND(_HWND_NOTOPMOST),
+        0, 0, 0, 0, _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOACTIVATE,
+    ):
+        raise WindowError(f"SetWindowPos 失败: {ctypes.get_last_error()}")
+
+
+@contextmanager
+def input_focus(hwnd: int, *, activate: bool = False) -> Iterator[None]:
+    """临时把窗口提到最前，离开时撤销。
+
+    用法::
+
+        with input_focus(client.hwnd):
+            km.move_to(sx, sy)
+            km.click()
+
+    保证鼠标输入真的送到这个窗口 —— 不用它的话，被遮挡时点击会送到
+    别的窗口上，而且**不会报任何错**，只是"点了没反应"。
+    """
+    raise_window(hwnd, activate=activate)
+    try:
+        yield
+    finally:
+        drop_topmost(hwnd)
+
+
+def window_at(x: int, y: int) -> int:
+    """屏幕坐标 ``(x, y)`` 处**最顶层**的顶层窗口句柄。
+
+    用来判断"在这个点点击能不能送到目标窗口" —— 结果不等于目标句柄，
+    就说明被挡住了，点了也是点到别人身上。
+    """
+    if sys.platform != "win32":
+        return 0
+
+    class _POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    _user32.WindowFromPoint.argtypes = [_POINT]
+    _user32.WindowFromPoint.restype = wintypes.HWND
+    _user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+    _user32.GetAncestor.restype = wintypes.HWND
+    hwnd = _user32.WindowFromPoint(_POINT(int(x), int(y)))
+    if not hwnd:
+        return 0
+    # GA_ROOT = 2
+    return int(_user32.GetAncestor(hwnd, 2) or hwnd)
+
+
+def is_clickable(client: "EveClient", x: float, y: float) -> bool:
+    """目标窗口里的某个**画面坐标**处，点击能不能真的送到游戏。
+
+    这就是"能看"和"能操作"的分界线：抓屏不需要它，点击必须要。
+    """
+    sx, sy = client.to_screen(x, y)
+    return window_at(sx, sy) == client.hwnd
 
 
 # ------------------------------------------------------------------ 遮挡分析

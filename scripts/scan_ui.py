@@ -36,7 +36,12 @@ sys.path.insert(0, ".")
 
 from autobot import cursor  # noqa: E402
 from autobot.screengrab import WindowGrabber  # noqa: E402
-from autobot.ui import DEFAULT_ANCHOR_INSET, WindowFinder, derive_anchor  # noqa: E402
+from autobot.ui import (  # noqa: E402
+    DEFAULT_ANCHOR_INSET,
+    WindowFinder,
+    derive_anchor,
+    find_window_buttons,
+)
 from autobot.vision import FrameView  # noqa: E402
 from autobot.window import EveClient, find_eve_clients  # noqa: E402
 
@@ -129,6 +134,8 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         x, y, w, h = (int(v) for v in args.rect.split(","))
         rect = (x, y, w, h)
         print(f"用命令行给的窗口矩形（画面坐标）: {rect}")
+    elif args.auto:
+        rect = None
     else:
         prompter = Prompter()
         try:
@@ -164,8 +171,31 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     if args.inset:
         inset = tuple(int(v) for v in args.inset.split(","))
     finder = WindowFinder()
-    anchor = finder.add_from_rect(args.name, frame, rect, inset=inset,
-                                  threshold=args.threshold)
+
+    if args.auto:
+        clusters = find_window_buttons(frame)
+        print(f"\n自动检测窗口按钮组：找到 {len(clusters)} 组")
+        for i, c in enumerate(clusters):
+            print(f"  [{i}] {c}")
+        if not clusters:
+            print()
+            print("  没检测到按钮组。EVE **只在活动窗口上**显示 ⋮▢—✕ ——")
+            print("  点一下目标窗口让它变成活动窗口，再重试。")
+            return 1
+        cluster = clusters[min(args.pick, len(clusters) - 1)]
+        size = tuple(int(v) for v in args.size.split("x"))
+        print(f"  选用 [{args.pick}] {cluster}")
+        anchor = finder.add_from_cluster(args.name, frame, cluster, size=size,
+                                         threshold=args.threshold)
+        # 立刻在**同一帧**上回找一遍，把推出来的窗口矩形显示出来核对
+        hit = finder.find_best(FrameView(frame), args.name)
+        rect = hit.rect if hit else (0, 0, 0, 0)
+        print(f"  推出窗口矩形（画面坐标）: {rect}  回找分数 "
+              f"{hit.score if hit else float('nan'):.3f}")
+    else:
+        anchor = finder.add_from_rect(args.name, frame, rect, inset=inset,
+                                      threshold=args.threshold)
+
     out = finder.save(args.profiles)
     print(f"\n锚点 {anchor.shape[1]}x{anchor.shape[0]}  灰度标准差 "
           f"{cv2.cvtColor(anchor, cv2.COLOR_BGR2GRAY).std():.1f}")
@@ -259,6 +289,12 @@ def main() -> int:
     p_cal = sub.add_parser("calibrate", help="标定一个窗口")
     p_cal.add_argument("name")
     p_cal.add_argument("--rect", default=None, help="直接给窗口矩形 x,y,w,h（画面坐标）")
+    p_cal.add_argument("--auto", action="store_true",
+                       help="自动检测窗口按钮组，不用指定矩形（推荐）")
+    p_cal.add_argument("--pick", type=int, default=0, help="检测到多组时选第几个")
+    p_cal.add_argument("--size", default="446x424",
+                       help="窗口宽高 WxH（自动模式用。默认是实测的探针扫描器尺寸，"
+                            "只影响\"窗口内部从哪开始算\"，不影响能否找到）")
     p_cal.add_argument("--inset", default=None, help="锚点内缩量 左,上,右,下")
     p_cal.add_argument("--threshold", type=float, default=0.75)
     p_cal.set_defaults(func=cmd_calibrate)

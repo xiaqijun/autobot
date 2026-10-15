@@ -86,7 +86,6 @@ from autobot.roster import (  # noqa: E402
     click_row,
     copy_selection,
     ctrl_click_row,
-    reset_selection,
 )
 from autobot.scanner import ScanRow, find_scan_rows  # noqa: E402
 from autobot.ui import WindowFinder  # noqa: E402
@@ -221,6 +220,8 @@ ROW0_MID = 95
 COL_X1, COL_X2 = 100, 380
 """名字列在窗口内的横向范围。避开最右边的「信号」箭头，点哪儿都是选整行。"""
 
+TOP_NOTCHES = 60
+
 FULL_SWEEP = 45
 """拿全量名单时按多少下 ``Shift+Down``。比列表长就行 —— 越过末尾无害。"""
 
@@ -233,55 +234,70 @@ def row_at(win, i: int) -> ScanRow:
 
 
 def shift_sweep(client, km, n: int, *, rng) -> None:
-    """按住 ``Shift`` 连按 ``Down`` —— **纯键盘的"全选"**。
+    """按住 ``Shift``，以**键盘重复的节奏**连按 ``Down`` —— 纯键盘的"全选"。
 
     .. important::
-       为什么不用 ``Ctrl+A``：实测它虽然一次就选中全部（复制确实拿到 34 条），
+       **节奏要像"按住不放"，不是"一下一下按"。**
+
+       真人要把列表拉到底，是**按住 Shift 再按住 Down**，由系统的键盘重复
+       连发下去（Windows 默认约 30 行/秒），整个过程一两秒。而这里原先用的是
+       人味停顿（每下 0.3s = 3 行/秒）—— **45 下要 13.5 秒，既慢又反而不像人**。
+
+       实测过"真的按住不放"（``modifier_down`` + ``key_down``）：
+       **我们的 HID 设备不触发系统键盘重复**（按住 1.2s 仍然只走一行）。
+       所以就自己发，但按 key-repeat 的间隔发 —— 观感和真人一样。
+
+       ``hotkey`` 是机械路径（10ms 按下弹起），用在这里正合适：正在模拟的
+       就是键盘重复，不需要每一下都带犹豫。
+
+    .. important::
+       **修饰键必须每次都带上。** HID 报文里的修饰键字节是**当前键盘状态**，
+       不是"按下"事件 —— 先 ``modifier_down`` 再发不带修饰键的报文，等于
+       把 Shift **松开**了。实测就是这样：扫完只拿到 1 条（等于没扩选）。
+       所以每一条报文都用 ``key_down(..., modifiers=LSHIFT)`` 带着 Shift。
+
+    .. important::
+       **节奏有下限，太快游戏会丢键。** 实测 20~34ms 一下（≈30 行/秒，
+       系统键盘重复的上限）会漏 —— 3 条的列表只扫到 2 条；而 ``hotkey``
+       默认的 10ms 按住时长也太短，游戏来不及收。现在按住 26~42ms、
+       间隔 30~50ms（≈13~18 行/秒），**既明显快过"一下一下按"，又不丢**。
+
+    .. important::
+       为什么不用 ``Ctrl+A``：实测它虽然一次就选中全部（复制确实拿到全量），
        但**会把键盘焦点从列表上带走** —— 之后 ``Down`` 不生效、单击也不收敛，
        列表卡死在"全选"状态，怎么都清不掉（点空白、点列头、再按 Ctrl+A
-       全试过，无效）。
+       全试过，无效）。``Shift+Down`` 是**列表自己的范围扩选**，焦点不会跑。
 
-       ``Shift+Down`` 是**列表自己的范围扩选**，焦点不会跑；多了也无害
-       （越过末尾就是停在末尾）。实测 ``Shift+Down ×3`` = 选中 4 条 ✓。
+       ``Shift+End`` / ``Shift+PageDown`` 也都试过，**都不扩选**（还是 1 条）。
+       "真的按住不放"也试过：**我们的 HID 设备不触发系统键盘重复**
+       （按住 1.2s 仍然只走一行），所以只能自己发。
     """
+    time.sleep(rng.uniform(0.06, 0.12))
     for i in range(n):
-        human_key(km, "downarrow", Modifier.LSHIFT, rng=rng)
-        time.sleep(rng.uniform(0.07, 0.13))
-        if i and i % 12 == 0:
-            human_pause(rng, (0.12, 0.3))     # 隔一段歇一下，别像连发
+        km.key_down("downarrow", Modifier.LSHIFT)
+        time.sleep(rng.uniform(0.026, 0.042))
+        km.key_up()
+        time.sleep(rng.uniform(0.030, 0.050))
+        if i and i % 20 == 0:
+            time.sleep(rng.uniform(0.04, 0.1))   # 偶尔一点点波动
     human_pause(rng, (0.35, 0.7))
 
 
-def clear_selection(client, km, win, row, *, rng, attempts: int = 3) -> bool:
-    """清空选区，**并用复制确认真的清了**。
+def collapse(client, km, row, *, rng) -> None:
+    """单击一行，把选区**收成这一条**（单击 = 替换语义）。收尾用。
 
     .. important::
-       整个函数只做两件事：**先滚回顶部，再"单击 + Ctrl+单击"**。
+       **只做一下单击** —— 不滚回顶部、不循环、不核对。理由：
 
-       两个坑都踩过，都写在这儿免得再踩：
-
-       1. **必须先滚回顶部。** ``Shift+Down`` 扫到底之后列表停在底部，而
-          ``row`` 是"列表顶部那个固定位置" —— 在滚到底的状态下那个 y 不是一行，
-          单击会**整下落空**，选区纹丝不动（实测连清 3 次还剩 34 条）。
-       2. **中间不要按任何方向键。** 扫到底之后**当前行是最后那一行**，按一下
-          ``Down`` 会让列表**滚回底部去显示它** —— 于是紧接着的单击又落空了。
-          （我一度以为"多选必须用键盘走位才能打散"，那是错了：单击本身就是
-          替换语义，独立测试里 `滚回顶 -> 单击第0行` 干净地收到 1 条。）
-
-       清完**复制确认**：拿不到内容才算空。残留是后面每一次 ``Ctrl+单击`` 的
-       隐形毒药 —— 选区会越点越多，探针的差集全算错。
+       * **不需要清空。** v3 主流程靠"第一段那次普通单击"顺势打散扫出来的
+         全选（见 :meth:`ListCursor._probe`），根本不走这里。
+       * **残留一条无害，流程自愈。** 下次跑的第一下普通单击就是替换语义，
+         会把它冲掉。以前那个"滚动 + 单击 + Ctrl+单击 + 复制核对 + 最多 3 轮"
+         的版本不但清不干净（实测连试 3 次都还剩 3 条），还额外花掉
+         两次 :func:`~autobot.actions.scroll_list`（一次十几秒）。
     """
-    scroll_list(client, km, win, 200, rng=rng)
-    scroll_list(client, km, win, 200, rng=rng)
-    human_pause(rng, (0.5, 0.9))
-    for _ in range(attempts):
-        reset_selection(client, km, row, rng=rng)
-        got = copy_selection(km, attempts=2, rng=rng)
-        if not got:
-            return True
-        print(f"    ⚠️ 清了一次还剩 {len(got)} 条选中（{got[0].ident}…）—— 再来一次")
-        human_pause(rng, (0.3, 0.7))
-    return False
+    click_row(client, km, row, rng=rng)
+    human_pause(rng, (0.2, 0.5))
 
 
 class ListCursor:
@@ -508,6 +524,7 @@ def main() -> int:
     km = JDKeyDevice()
     rng = random.Random()
 
+    T0 = time.perf_counter()
     with input_focus(client.hwnd):
         time.sleep(0.9)
         win = locate_scanner(client, km, finder, rng=rng)
@@ -523,8 +540,7 @@ def main() -> int:
         # ---- 1. 滚到顶 + 把焦点给列表 ----
         print()
         print("滚到列表顶部…")
-        scroll_list(client, km, win, 200, rng=rng)
-        scroll_list(client, km, win, 200, rng=rng)
+        scroll_list(client, km, win, TOP_NOTCHES, rng=rng)
         human_pause(rng, (0.4, 0.8))
 
         # 锚点：普通单击第 0 行。**替换语义** —— 无论之前选了什么，现在都是"只有它"。
@@ -554,9 +570,10 @@ def main() -> int:
         full = copy_selection(km, attempts=3, rng=rng)
         if not full:
             print("  ❌ 扫到底 + 复制没拿到内容 —— 中止")
-            clear_selection(client, km, win, anchor, rng=rng)
+            collapse(client, km, anchor, rng=rng)
             return 1
-        print(f"  全量名单 {len(full)} 条")
+        print(f"  全量名单 {len(full)} 条"
+              f"        （读名单用了 {time.perf_counter() - T0:.1f}s）")
 
         # ---- 3. 匹配 ----
         keep_idx = [i for i, e in enumerate(full) if matches(e, patterns, fuzzy=args.fuzzy)]
@@ -576,7 +593,7 @@ def main() -> int:
             print(f"  共 {len(full)} 条 / {len(counts)} 种")
             print()
             print("  清理选区…")
-            clear_selection(client, km, win, anchor, rng=rng)
+            collapse(client, km, anchor, rng=rng)
             if keep_idx:
                 print(f"  要保留哪一种就照抄，例如：")
                 print(f'    uv run python scripts/keep_and_clear.py '
@@ -588,11 +605,11 @@ def main() -> int:
             print()
             print("  ❌ 一条都没命中 —— 中止（不然「清除其他结果」会把列表清空）")
             print("     用 --list 看看列表里到底有哪些名字")
-            clear_selection(client, km, win, anchor, rng=rng)
+            collapse(client, km, anchor, rng=rng)
             return 1
         if len(keep_idx) == len(full):
             print("  ⚠️ 全都命中 = 没啥可清，中止")
-            clear_selection(client, km, win, anchor, rng=rng)
+            collapse(client, km, anchor, rng=rng)
             return 1
 
         ids = [full[i].ident for i in keep_idx]
@@ -616,7 +633,7 @@ def main() -> int:
             print("  确认无误后加 --yes 真做。")
             print()
             print("  清理选区…")
-            clear_selection(client, km, win, anchor, rng=rng)
+            collapse(client, km, anchor, rng=rng)
             return 0
 
         # ---- 4. 逐个选中 ----
@@ -637,7 +654,7 @@ def main() -> int:
             # 第一段用普通单击（顺手把"全选"打散），后面的段用 Ctrl+单击（加选）
             if not cur.select(a, collapse=(n == 1)):
                 print("  ❌ 定位不到这一条 —— 中止（列表原样未动）")
-                clear_selection(client, km, win, cur.row0, rng=rng)
+                collapse(client, km, cur.row0, rng=rng)
                 return 1
             if b > a:
                 print(f"        段首 1 次 Ctrl+单击，其余 {b - a} 条用 Ctrl+Down 补")
@@ -653,7 +670,7 @@ def main() -> int:
             print(f"  ❌ 对不上！选中的是 {got_ids}")
             print(f"     期望的是   {sorted(ids)}")
             print("     列表原样未动，中止。")
-            clear_selection(client, km, win, cur.row0, rng=rng)
+            collapse(client, km, cur.row0, rng=rng)
             return 1
         print(f"  ✅ 正好是那 {len(got)} 条")
 
@@ -668,7 +685,8 @@ def main() -> int:
         print("完成")
         print("=" * 78)
         print("  清掉选区…")
-        clear_selection(client, km, win, cur.row0, rng=rng)
+        collapse(client, km, cur.row0, rng=rng)
+        print(f"  总耗时 {time.perf_counter() - T0:.1f}s")
         print("  剩下的是：")
         for entry in full:
             if entry.ident in ids:

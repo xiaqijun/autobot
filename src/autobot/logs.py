@@ -325,7 +325,18 @@ class LogTail:
 
         EVE 写完一条日志后不一定立刻写换行，也可能停一会儿再写下一条。
         "多久没动过"是判断"这一批写完了"最可靠的依据。
+
+        .. note::
+           ``seconds <= 0`` 一律当作"不等待"直接返回 ``True``。
+
+           不这么写会出一个**偶发**的怪 bug：Windows 的文件时间戳可能比
+           ``time.time()`` **快几毫秒**（系统时钟按 ~15.6ms 的粒度更新，
+           而 NTFS 时间戳更精细），于是 ``time.time() - mtime`` 是**负数**，
+           ``>= 0`` 就不成立 —— 表现为"明明设了 ``flush_idle=0``，
+           却什么都吐不出来"。这个 bug 在满负载跑测试时大约 5 次出现 1 次。
         """
+        if seconds <= 0:
+            return True
         try:
             return time.time() - self.path.stat().st_mtime >= seconds
         except OSError:

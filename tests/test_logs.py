@@ -149,6 +149,37 @@ def test_chat_message_is_system() -> None:
 # ---------------------------------------------------------------- 增量尾随
 
 
+def test_file_idle_zero_means_no_waiting(tmp_path: Path) -> None:
+    """``file_idle(0)`` 必须是"不等待"，**无条件**。
+
+    不这么保证会出一个偶发怪 bug：Windows 的文件时间戳可能比 ``time.time()``
+    快几毫秒（系统时钟按 ~15.6ms 粒度更新，NTFS 时间戳更精细），
+    于是 ``time.time() - mtime`` 是**负数**，``>= 0`` 不成立 ——
+    表现为"设了 ``flush_idle=0`` 却什么都不吐"。
+
+    实测满负载跑全套时大约 5 次出 1 次，所以单独钉住。
+    """
+    from autobot.logs import LogTail
+
+    p = make_gamelog(tmp_path)
+    tail = LogTail(p, GAMELOG_ENCODING, from_start=True)
+    for _ in range(20):  # 反复调用，把"时间戳比 now 快"的情形覆盖到
+        assert tail.file_idle(0.0) is True
+        assert tail.file_idle(-1.0) is True
+
+
+def test_file_idle_positive_waits_for_real_idleness(tmp_path: Path) -> None:
+    """正的阈值仍然要真的等 —— 别把上面的修复写成"永远空闲"。"""
+    from autobot.logs import LogTail
+
+    p = make_gamelog(tmp_path)
+    tail = LogTail(p, GAMELOG_ENCODING, from_start=True)
+    touch_ago(p, 0.0)
+    assert tail.file_idle(5.0) is False
+    touch_ago(p, 10.0)
+    assert tail.file_idle(5.0) is True
+
+
 def test_from_start_false_skips_existing_history(tmp_path: Path) -> None:
     """默认必须从末尾开始 —— 否则一启动就会把历史事件当"刚发生"重放。"""
     p = make_gamelog(tmp_path, body=entry_line("00:00:01", "notify", "历史事件"))

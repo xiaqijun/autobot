@@ -60,6 +60,11 @@ from .softinput import (
     post_click,
     right_click_frame,
 )
+from .scanner import (
+    ScanRow,
+    find_scan_rows,
+    pick_rows,
+)
 
 __version__ = "0.1.0"
 

@@ -1,0 +1,237 @@
+"""探针扫描器：把列表切成一行一行。
+
+⚠️ 这里**不解析文字**（不 OCR）。为什么
+======================================
+"该刷哪些"完全可以交给**游戏自己的过滤器** —— 扫描器右上角那个
+「已过滤 N 个」。不想刷矿石地点，就在游戏里过滤掉，列表里剩下的就都是要刷的。
+在 Python 里重做一遍过滤既麻烦又容易和游戏不一致。
+
+所以这个模块只回答一个问题：**列表里第几行在画面的哪个位置**。
+行了之后，右键点它、弹菜单、选「跃迁至」，就够了。
+
+行怎么切（实测）
+================
+用**左侧图标列**：每行左边有一个图标，图标之间的间距就是行距。实测数据：
+
+    图标块    y 85~97, 105~117, 125~137, ...   高 13px，中心间距恒为 20
+    分隔线    y 100~101, 120~121, 140~141, ... 高 2px，夹在两行图标之间
+    列表底部的「未装配发射器」栏间隔 26px（明显大于 20）—— 靠这个把它排除掉
+
+所以做法是：
+
+  1. 取窗口左侧一条窄带，逐行算"与背景的差异" = 内容量
+  2. 内容量超阈值且**足够高**（≥8px）的连续块 = 图标（把 2px 的分隔线滤掉）
+  3. 从第一个图标起，按行距往下走，**间隔偏离超过 20% 就停** —— 挡住底部那一栏
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from .ui import UiWindow
+from .vision import FrameView
+
+__all__ = [
+    "ScanRow",
+    "find_scan_rows",
+    "annotate_rows",
+    "pick_rows",
+    "DEFAULT_ICON_STRIP",
+    "DEFAULT_FIRST_ROW_HINT",
+]
+
+DEFAULT_ICON_STRIP: tuple[int, int] = (6, 36)
+"""图标列在窗口内的横向范围 ``(左, 右)``（相对窗口左边）。
+
+实测：窗口左边 6~36 像素这一条足够盖住所有行的图标，
+又不会碰到右边的文字（文字列从 60 往后开始）。
+"""
+
+DEFAULT_FIRST_ROW_HINT = 60
+"""从窗口顶部往下多少像素开始找图标。用来跳过标题栏和列头。"""
+
+_ICON_MIN_HEIGHT = 8
+_ICON_CONTENT_THRESHOLD = 0.05
+_ICON_CONTRAST = 25
+_PITCH_TOLERANCE = 0.2
+
+
+@dataclass(frozen=True)
+class ScanRow:
+    """扫描器列表里的一行。坐标是**画面坐标**。"""
+
+    index: int
+    top: int
+    bottom: int
+    x1: int
+    x2: int
+
+    @property
+    def height(self) -> int:
+        return self.bottom - self.top
+
+    @property
+    def center(self) -> tuple[int, int]:
+        """行中心 —— **右键点击用这个**。"""
+        return (self.x1 + self.x2) // 2, (self.top + self.bottom) // 2
+
+    @property
+    def rect(self) -> tuple[int, int, int, int]:
+        return self.x1, self.top, self.x2 - self.x1, self.height
+
+    def __repr__(self) -> str:
+        return (f"ScanRow(#{self.index}, y {self.top}~{self.bottom}, "
+                f"x {self.x1}~{self.x2}, 中心 {self.center})")
+
+
+def _icon_blocks(strip: np.ndarray, *, start: int) -> list[tuple[int, int]]:
+    """在图标列里找"内容块"，返回 ``[(y1, y2), ...]``（相对窗口顶）。"""
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    if gray.size == 0:
+        return []
+    bg = float(np.median(gray))
+    content = (np.abs(gray.astype(np.int16) - bg) > _ICON_CONTRAST).mean(axis=1)
+
+    hit = [y for y in range(start, gray.shape[0]) if content[y] > _ICON_CONTENT_THRESHOLD]
+    blocks: list[tuple[int, int]] = []
+    for y in hit:
+        if blocks and y - blocks[-1][1] <= 2:
+            blocks[-1] = (blocks[-1][0], y)
+        else:
+            blocks.append((y, y))
+    # 太矮的是行间的分隔线，不是图标
+    return [(a, b) for a, b in blocks if b - a + 1 >= _ICON_MIN_HEIGHT]
+
+
+def find_scan_rows(
+    frame: FrameView | np.ndarray,
+    window: UiWindow,
+    *,
+    icon_strip: tuple[int, int] = DEFAULT_ICON_STRIP,
+    start_hint: int = DEFAULT_FIRST_ROW_HINT,
+    pitch_tolerance: float = _PITCH_TOLERANCE,
+) -> list[ScanRow]:
+    """把扫描器列表切成一行一行，**从上往下**编号。
+
+    返回空列表表示没找到任何行（窗口关掉了、或者被别的东西盖在这个位置）。
+
+    :param window: :class:`autobot.ui.UiWindow`（由 :class:`~autobot.ui.WindowFinder` 定位）。
+    :param icon_strip: 图标列在窗口内的横向范围 ``(左, 右)``。
+    :param start_hint: 从窗口顶部往下多少像素开始找 —— 跳过标题栏和列头。
+    :param pitch_tolerance: 行距容差。间隔偏离超过这个比例就认为列表到头了。
+    """
+    image = frame.image if isinstance(frame, FrameView) else frame
+    crop = image[window.y:window.bottom, window.x:window.right]
+    if crop.size == 0:
+        return []
+
+    left, right = icon_strip
+    strip = crop[:, max(0, left):min(crop.shape[1], right)]
+    blocks = _icon_blocks(strip, start=max(0, start_hint))
+    if not blocks:
+        return []
+
+    centers = [(a + b) // 2 for a, b in blocks]
+    if len(centers) < 2:
+        # 只有一行：没法推行距，按块高给一个
+        a, b = blocks[0]
+        return [ScanRow(0, window.y + a - 3, window.y + b + 4,
+                        window.x + 2, window.right - 2)]
+
+    gaps = [centers[i] - centers[i - 1] for i in range(1, len(centers))]
+    pitch = int(np.median(gaps))
+    if pitch <= 0:
+        return []
+
+    # 从第一个图标起按行距往下走，间隔一不对就停（挡住底部那栏）
+    kept: list[tuple[int, int]] = [blocks[0]]
+    expected = centers[0]
+    limit = max(1.0, pitch * pitch_tolerance)
+    for (a, b), c in zip(blocks[1:], centers[1:]):
+        expected += pitch
+        if abs(c - expected) > limit:
+            break
+        kept.append((a, b))
+
+    # 行的几何：首行顶 = 第一个图标块的顶，之后每行**恰好一个行距高**。
+    # 不用各块的实测高度 —— 块高会随图标形状变（菱形 13px、圆点可能 11px），
+    # 按块高算会让行框大小不一、还会互相重叠 1px。
+    first_top = window.y + kept[0][0]
+    rows: list[ScanRow] = []
+    for i in range(len(kept)):
+        top = first_top + i * pitch
+        if top + pitch > window.bottom:
+            break
+        rows.append(ScanRow(
+            index=i,
+            top=top,
+            bottom=top + pitch,
+            x1=window.x + 2,
+            x2=window.right - 2,
+        ))
+    return rows
+
+
+def annotate_rows(frame: FrameView | np.ndarray, rows: list[ScanRow]) -> np.ndarray:
+    """把行框画到画面上，用于核对。返回新数组（不改原图）。"""
+    image = frame.image if isinstance(frame, FrameView) else frame
+    out = np.array(image, copy=True)
+    for row in rows:
+        cv2.rectangle(out, (row.x1, row.top), (row.x2, row.bottom), (0, 220, 0), 1)
+        cv2.putText(out, str(row.index), (row.x2 + 4, row.top + 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+    return out
+
+
+def pick_rows(
+    rows: list[ScanRow],
+    *,
+    which: str = "top",
+    count: int = 1,
+    top_n: int = 5,
+    rng: random.Random | None = None,
+) -> list[ScanRow]:
+    """从行列表里挑出要刷的那些。
+
+    :param which:
+
+       ``"top"``         最上面 count 行
+       ``"bottom"``      最下面 count 行
+       ``"random"``      全列表随机 count 行
+       ``"random_top_n"`` 前 top_n 行里随机 count 行
+       ``"all"``         全部（按原顺序）—— 想自己再筛的话用这个
+
+    :param top_n: 只对 ``"random_top_n"`` 有意义。
+    :param rng: 随机源，传一个固定种子的可复现。
+
+    .. warning::
+       **别假设行的顺序有意义。** 实测（本机 S-KSWL，14 行）距离依次是
+       ``72, 51, 82, 90, 18, 57, 96, 92, 33, 20, 33, 38, 78, 47`` ——
+       完全没排序，看着更像"扫描完成的先后"。
+
+       想要"最近的优先"，得**先在游戏里点一下「距离」列头排序**，
+       或者按 :attr:`ScanRow` 自己实现排序（但那需要先把距离读出来）。
+
+       ``"random_top_n"`` 是给**拟人化**用的：总挑第一行最容易被看出是脚本。
+    """
+    if not rows:
+        return []
+    if which == "all":
+        return list(rows)
+    n = max(1, min(count, len(rows)))
+    if which == "top":
+        return rows[:n]
+    if which == "bottom":
+        return rows[-n:]
+    if which == "random":
+        return (rng or random).sample(rows, n)
+    if which == "random_top_n":
+        pool = rows[: max(n, min(top_n, len(rows)))]
+        return (rng or random).sample(pool, min(n, len(pool)))
+    raise ValueError(
+        f"未知的挑选方式 {which!r}，可选 top / bottom / random / random_top_n"
+    )

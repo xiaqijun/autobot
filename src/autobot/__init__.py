@@ -40,6 +40,15 @@ from .logs import (
     GameLogWatcher,
     default_log_dir,
 )
+from .vision import (
+    COLOR_PRESETS,
+    FrameView,
+    Match,
+    Matcher,
+    Template,
+    count_color_ratio,
+    find_blobs_by_hsv,
+)
 
 __version__ = "0.1.0"
 

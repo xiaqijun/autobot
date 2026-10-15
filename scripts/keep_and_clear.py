@@ -78,7 +78,7 @@ from pathlib import Path
 sys.path.insert(0, ".")
 
 from autobot.actions import clear_others, grab_frame, scroll_list  # noqa: E402
-from autobot.human import human_key, human_pause  # noqa: E402
+from autobot.human import human_key, human_move_to, human_pause  # noqa: E402
 from autobot.jdkey import JDKeyDevice, Modifier  # noqa: E402
 from autobot.roster import (  # noqa: E402
     NOTCH_ROWS,
@@ -298,6 +298,16 @@ def collapse(client, km, row, *, rng) -> None:
     """
     click_row(client, km, row, rng=rng)
     human_pause(rng, (0.2, 0.5))
+
+
+def park_cursor(km, win, *, rng) -> None:
+    """跑完把鼠标**挪到列表中间**，别停在按钮上。
+
+    实测踩过：鼠标停在窗口右下的「发射」按钮上时，它会**顶掉右键菜单的点击**，
+    于是"清除其他结果"静默失败、列表一条没清。**只移动、不点击**。
+    """
+    y = win.y + ROW0_MID + 4 * ROW_H
+    human_move_to(km, win.x + COL_X1 + 20, y, tolerance=8, rng=rng)
 
 
 class ListCursor:
@@ -677,8 +687,37 @@ def main() -> int:
         # ---- 6. 右键 -> 清除其他结果 ----
         print()
         print("右键 -> 清除其他结果…")
-        clear_others(client, km, matcher, cur.row0, rng=rng)
+        # ⚠️ **必须看返回值。** 实测有一次它静默失败（右键菜单没点到），
+        # 脚本照样打印"完成"，而列表其实还是 35 条。
+        park_cursor(km, win, rng=rng)     # 别让鼠标停在「发射」那种按钮上
+        human_pause(rng, (0.2, 0.4))
+        if not clear_others(client, km, matcher, cur.row0, rng=rng):
+            print("  ❌ 没点到「清除其他结果」—— 列表原样未动")
+            collapse(client, km, cur.row0, rng=rng)
+            return 1
         human_pause(rng, (0.5, 1.0))
+
+        # ---- 6. **复查**：重新读一遍列表，确认真的只剩这几条 ----
+        #
+        # 这是整条流程最后一句话，也是唯一能证明"游戏真的变了"的一句 ——
+        # 前面的"复制核对"只证明**选区选对了**，不证明清除生效了。
+        print()
+        print("复查（重新读一遍列表）…")
+        human_pause(rng, (0.3, 0.6))
+        scroll_list(client, km, win, TOP_NOTCHES, rng=rng)
+        human_pause(rng, (0.3, 0.6))
+        click_row(client, km, anchor, rng=rng)
+        human_pause(rng, (0.3, 0.6))
+        shift_sweep(client, km, FULL_SWEEP, rng=rng)
+        left = copy_selection(km, attempts=3, rng=rng) or []
+        left_ids = sorted(e.ident for e in left)
+        if left_ids != sorted(ids):
+            print(f"  ❌ 复查不过：列表里还有 {len(left)} 条，不是预期的 {len(ids)} 条")
+            print(f"     前几条：{'、'.join(left_ids[:8])}"
+                  f"{'…' if len(left_ids) > 8 else ''}")
+            collapse(client, km, anchor, rng=rng)
+            return 1
+        print(f"  ✅ 复查通过：列表里正好是那 {len(left)} 条")
 
         print()
         print("=" * 78)
@@ -686,6 +725,7 @@ def main() -> int:
         print("=" * 78)
         print("  清掉选区…")
         collapse(client, km, cur.row0, rng=rng)
+        park_cursor(km, win, rng=rng)
         print(f"  总耗时 {time.perf_counter() - T0:.1f}s")
         print("  剩下的是：")
         for entry in full:

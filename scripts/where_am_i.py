@@ -40,6 +40,8 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE.parent / "src"))
 
+import numpy as np  # noqa: E402
+
 import friendly_check as fc  # noqa: E402
 import overview_tabs as ot  # noqa: E402
 
@@ -51,14 +53,18 @@ from autobot.window import find_eve_clients, input_focus, restore_window  # noqa
 FIRST_ROW_DEPTH = 70
 """第一条数据行离区域顶不超过这么多像素（实测：区域顶 235、第一行 ≈270）。"""
 
-DIST_OFF = 60
-"""总览"距离"列相对区域左边的偏移（用来框第一行的距离文字）。"""
+DIST_X1, DIST_X2 = 38, 78
+"""总览"距离"列相对区域左边的横向范围。
 
-DIST_W = 130
-""""距离"列取多宽。"""
+实测（区域左边 x=1400）：距离文字在 x 1445~1459 左右，名字列从 1477 起 ——
+所以取 38~78（屏幕 x 1438~1478）刚好框住距离、不碰名字。
+"""
 
-DIST_WIDTH_ZERO = 34
-"""距离文字宽度 <= 它 -> 认为贴着（0 m）。标定时按实测调。"""
+DIST_WIDTH_ZERO = 24
+"""距离文字跨度 <= 它 -> 认为贴着（0 m）。实测：``0 m`` ≈15px、``12.4 AU`` ≈35px。"""
+
+RELIEF = 25
+"""偏离本行底色多少才算"文字"（相对判据，见 :func:`first_row_distance_width`）。"""
 
 CONTENT_FRAC = 0.5
 """这一页"有内容"的判据：亮像素占比超过它（%）。"""
@@ -100,18 +106,29 @@ def content_frac(img, region) -> float:
     return 100.0 * float((roi.max(axis=2) > 70).mean())
 
 
-def first_row_distance_width(img, region) -> int:
-    """第一行"距离"文字的**横向跨度**（像素）—— 用来判它是不是贴着。
+def first_row_distance_width(img, region) -> tuple[int, int]:
+    """第一行"距离"文字的**横向跨度**（像素）+ 本行底色亮度。用来判它是不是贴着。
 
-    只数亮像素的跨度，不认字：``0 m`` 窄、``12.4 AU`` 宽一倍。
+    .. important::
+       **判据必须相对本行底色，不能绝对。**
+
+       踩过的坑：第一行往往正是那条**蓝色底纹**的友军建筑行 ✗ ——
+       用"亮度 > 70"当文字判据时，**整行底色都超过阈值**，量出来 472px
+       （= 整个总览宽），完全没法用。
+
+       所以：拿本行的**中位亮度当底色**，找"偏离底色超过 :data:`RELIEF`
+       的像素" —— 蓝底纹会被当成底色，而文字（比蓝底亮）会突出来 ✓
     """
     x1, y1, _, _ = region
-    band = img[y1 + 30: y1 + 52, x1 + DIST_OFF: x1 + DIST_OFF + DIST_W]
+    band = img[y1 + 30: y1 + 52, x1 + DIST_X1: x1 + DIST_X2]
     if band.size == 0:
-        return 0
-    cols = (band.max(axis=2) > 70).sum(axis=0) > 0
-    idx = [i for i, v in enumerate(cols) if v]
-    return (idx[-1] - idx[0] + 1) if idx else 0
+        return 0, 0
+    v = band.max(axis=2).astype(int)
+    bg = int(np.median(v))
+    mask = np.abs(v - bg) > RELIEF
+    cols = mask.sum(axis=0) > 0
+    idx = [i for i, ok in enumerate(cols) if ok]
+    return ((idx[-1] - idx[0] + 1) if idx else 0), bg
 
 
 def check(client, *, region=fc.DEFAULT_REGION, rng=None) -> dict:
@@ -136,11 +153,11 @@ def check(client, *, region=fc.DEFAULT_REGION, rng=None) -> dict:
         tint, (x1, y1, x2, y2) = fc.tint_of(img, region, "blue")
         bands = fc.blue_rows(tint, y1, x2 - x1)
         top = [b for b in bands if b[0] <= y1 + FIRST_ROW_DEPTH]
-        w = first_row_distance_width(img, region)
+        w, bg = first_row_distance_width(img, region)
         near = bool(w) and w <= DIST_WIDTH_ZERO
         out["at_structure"] = bool(top) and near
         out["log"].append(f"     第一行{'是' if top else '不是'}蓝的；"
-                          f"距离列跨度 {w}px -> {'0m/极近' if near else '还有距离'}")
+                          f"距离列跨度 {w}px(底色 {bg}) -> {'0m/极近' if near else '还有距离'}")
         if top and not near:
             out["log"].append("     （最近的是友军建筑，但不在它上面 —— 不算挂着）")
 

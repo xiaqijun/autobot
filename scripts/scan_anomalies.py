@@ -182,9 +182,8 @@ def main() -> int:
             n_keep += 1 if keep else 0
             mark = "★留" if keep else "    "
             lv = f"难度{c['难度']}" if c["难度"] else "—"
-            note = f"  [{c['备注']}]" if c["备注"] else ""
-            print(f"  {mark} {r['距离']:<10} {c['状态']:<4} {c['类型']:<14} {lv:<7} "
-                  f"{r['ID']:<8}{note}")
+            parsed = f"{c['状态'] or '—'}/{c['类型'] or '—'}/{lv}"
+            print(f"  {mark} {r['距离']:<10} {r['ID']:<8} {r['名字']:<26} -> {parsed}")
         print()
         print(f"  **要留的（废弃的古斯塔斯老巢）：{n_keep} 条**")
         for r in rows:

@@ -92,13 +92,120 @@ def open_defense(km: JDKeyDevice, *, rng: random.Random | None = None,
     press_keys(km, keys, rng=rng, dry=dry)
 
 
+HUD_REGION = (900, 850, 1420, 1032)
+"""HUD 底部中间一带（电容环 + 装备托盘 ✓）—— 只在这儿找绿光晕，免得扫到满屏 ✓"""
+
+
+def _green_mask(img):
+    """亮绿色（绿明显压过红蓝 ✓）—— 装备"在转"的光晕就是这个色 ✓"""
+    import numpy as np
+    b = img[:, :, 0].astype(int)
+    g = img[:, :, 1].astype(int)
+    r = img[:, :, 2].astype(int)
+    return ((g - np.maximum(r, b) > 25) & (g > 70)).astype("uint8")
+
+
+def find_modules(img, *, region=HUD_REGION) -> list:
+    """找 HUD 上的装备图标 -> ``[{"box","cx","cy","ratio","on"}, ...]``
+
+    **从上到下、行内从左到右** 排 ✓（和托盘的槽位顺序一致 ✓）
+
+    判据（实测 ✓）：开着 = 整圈亮绿光晕（绿占比 6.38% ✓）；
+                   关着 = 只剩顶上一小段静态绿弧（1.23% ✓）-> 阈值 3.5% ✓
+    """
+    import cv2
+    import numpy as np
+
+    x0, y0, x1, y1 = region
+    sub = img[y0:y1, x0:x1]
+    m = _green_mask(sub)
+    big = cv2.dilate(m * 255, np.ones((9, 9), np.uint8), iterations=1)
+    n, _lab, st, _ce = cv2.connectedComponentsWithStats(big, 8)
+
+    boxes = [(st[i][0] - 6, st[i][1] - 6, st[i][0] + st[i][2] + 6, st[i][1] + st[i][3] + 6)
+             for i in range(1, n) if st[i][4] >= 120]
+
+    merged: list = []
+    for b in sorted(boxes, key=lambda t: (t[1], t[0])):
+        for k, mb in enumerate(merged):
+            if not (b[2] < mb[0] - 12 or b[0] > mb[2] + 12
+                    or b[3] < mb[1] - 12 or b[1] > mb[3] + 12):
+                merged[k] = (min(b[0], mb[0]), min(b[1], mb[1]),
+                             max(b[2], mb[2]), max(b[3], mb[3]))
+                break
+        else:
+            merged.append(b)
+
+    out = []
+    for bx1, by1, bx2, by2 in merged:
+        seg = m[max(0, by1):by2, max(0, bx1):bx2]
+        ratio = 100.0 * float(seg.mean()) if seg.size else 0.0
+        out.append({"box": (bx1 + x0, by1 + y0, bx2 + x0, by2 + y0),
+                    "cx": (bx1 + bx2) // 2 + x0, "cy": (by1 + by2) // 2 + y0,
+                    "ratio": ratio, "on": ratio > settings.绿光晕阈值})
+    out.sort(key=lambda d: (round(d["cy"] / 40.0), d["cx"]))      # 上->下，行内左->右 ✓
+    return out
+
+
+def sample_status(client, *, seconds=None) -> list:
+    """采一会儿 -> 每个装备的**峰值绿像素数** + 开关状态 ✓
+
+    .. important::
+       为什么不能只采一帧 ✗：开着时绿光晕在**脉动**（实测 4 ~ 173，约 2 秒
+       一个来回 ✓）—— 撞上谷底就会误判成"关着" ✗（第一次测试就是这么翻的 ✓）
+
+       所以：连续采 ~2 秒，**取最大值** ✓
+    """
+    secs = settings.装备脉动秒数 if seconds is None else seconds
+    boxes = list(settings.装备图标位置)
+    peak = [0] * len(boxes)
+    from autobot.actions import grab_frame
+
+    t0 = time.time()
+    got = 0
+    while got == 0 or (time.time() - t0) < secs:
+        m = _green_mask(grab_frame(client).image)
+        for i, (x1, y1, x2, y2) in enumerate(boxes):
+            peak[i] = max(peak[i], int(m[y1:y2, x1:x2].sum()))
+        got += 1
+        time.sleep(0.25)
+
+    keys = list(settings.装备键位顺序)
+    return [{"box": b, "peak": peak[i],
+             "on": peak[i] > settings.绿光晕峰值阈值,
+             "key": keys[i] if i < len(keys) else "?"}
+            for i, b in enumerate(boxes)]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="开装备（默认：防御装备 ALT+F1 / ALT+F2）")
     ap.add_argument("--keys", default=",".join(DEFENSE),
                     help="逗号分隔，如 alt+f1,alt+f2（默认就是防御装备 ✓）")
     ap.add_argument("--dry-run", action="store_true", help="只念，不真按")
+    ap.add_argument("--status", action="store_true",
+                    help="**只看不动** —— 读出每个装备图标的位置和开关状态 ✓")
     ap.add_argument("--wait-ok", action="store_true", help="按之前先等你回车")
     args = ap.parse_args()
+
+    if args.status:
+        import cv2
+
+        from autobot.actions import grab_frame
+        clients = find_eve_clients()
+        if not clients:
+            print("没找到 EVE 客户端")
+            return 1
+        client = clients[0]
+        if not client.capturable:
+            restore_window(client.hwnd, activate=True)
+            time.sleep(1.2)
+            client = find_eve_clients()[0]
+        mods = sample_status(client)
+        for i, d in enumerate(mods):
+            print(f"  #{i + 1}  ({d['box'][0]},{d['box'][1]})  峰值绿 {d['peak']:>4d} px  "
+                  f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
+        print(f"  （采了约 {settings.装备脉动秒数} 秒取峰值 ✓ 阈值 {settings.绿光晕峰值阈值} ✓）")
+        return 0
 
     keys = [k.strip() for k in args.keys.split(",") if k.strip()]
     print("要按的键：", "、".join(keys))

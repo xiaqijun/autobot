@@ -33,12 +33,18 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import settings  # noqa: E402
 
 from autobot.human import human_key, human_pause  # noqa: E402
 from autobot.jdkey import JDKeyDevice, Modifier  # noqa: E402
 from autobot.window import find_eve_clients, input_focus, restore_window  # noqa: E402
 
-DEFENSE = ("alt+f1", "alt+f2")
+try:
+    DEFENSE = tuple(settings.防御装备)          # 从 scripts/settings.py 读 ✓
+except AttributeError:                          # 配置被删了也不至于崩 ✓
+    DEFENSE = ("alt+f1", "alt+f2")
 """**防御装备**的键位（用户给的 ✓）。"""
 
 _MODS = {

@@ -195,15 +195,36 @@ class WindowGrabber:
         """窗口还开着、抓取还没断。"""
         return not self._closed.is_set()
 
+    CLOSE_TIMEOUT = 3.0
+    """close() 最多等抓帧线程这么久 ✓（等不到就放手 —— 见下 ✓）"""
+
     def close(self) -> None:
+        """请求停止抓取，**最多等 :data:`CLOSE_TIMEOUT` 秒** ✓
+
+        .. important::
+           库的 ``control.wait()`` **没有超时** ✗ —— 实测它会**永远卡住**
+           （现场：面板整个僵在"抓帧"这一步上 —— CPU 0、日志不动、
+           "停"也无能为力 ✗✓✓）。它会卡是因为抓帧线程收尾时撞上了
+           罕见状态（设备/帧投递时序 ✓），不是每次都卡 ✗。
+
+           所以这里**自己开一个线程去等**，等不到就放手 ✓ ——
+           卡住的只会是那个后台线程，调用方照常往下走 ✓。
+        """
         try:
             self._control.stop()
         except Exception:  # noqa: BLE001
             pass
+        waited = threading.Event()
+        threading.Thread(target=self._wait_quiet, args=(waited,),
+                         daemon=True).start()
+        waited.wait(self.CLOSE_TIMEOUT)      # 到点就走，绝不无限等 ✓
+
+    def _wait_quiet(self, waited: threading.Event) -> None:
         try:
             self._control.wait()
         except Exception:  # noqa: BLE001
             pass
+        waited.set()
 
     def __enter__(self) -> "WindowGrabber":
         return self

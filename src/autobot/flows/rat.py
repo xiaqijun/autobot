@@ -103,6 +103,9 @@ class RatFlow(Flow):
                 try:
                     outcome = self.cycle(bot, args)
                     bot.say(f"这一轮：{outcome}")
+                    if outcome == "cancelled":
+                        bot.say("被要求停下 —— 收工 ✓")
+                        return 0
                     if outcome in ("skipped", "escaped"):
                         time.sleep(10.0)
                 except KeyboardInterrupt:
@@ -139,7 +142,10 @@ class RatFlow(Flow):
         bot.ensure_modules(_defense_keys(bot), what="防御装备（跃迁途中提前开 ★）")
 
         # ---- ④ 等落地（盯本地 ✓）----
-        if bot.watch(args.travel, what="跃迁在途 + 落地") == "red":
+        why = bot.watch(args.travel, what="跃迁在途 + 落地")
+        if why == "cancelled":
+            return "cancelled"
+        if why == "red":
             bot.escape(no_escape=args.no_escape)
             return "escaped"
 
@@ -158,8 +164,11 @@ class RatFlow(Flow):
         def reopen() -> None:
             bot.ensure_modules(_defense_keys(bot), what="防御装备（掉了重开）")
 
-        if bot.watch(args.farm, what="打怪", mod_check=defense_off,
-                     on_mod_off=reopen) == "red":
+        why = bot.watch(args.farm, what="打怪", mod_check=defense_off,
+                        on_mod_off=reopen)
+        if why == "cancelled":
+            return "cancelled"
+        if why == "red":
             bot.escape(no_escape=args.no_escape)
             return "escaped"
 

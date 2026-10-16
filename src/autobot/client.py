@@ -66,6 +66,9 @@ class BotClient:
         self.log = log
         self.rng = rng or random.Random()
         self.device = device                 # JDKeyDevice（用到才连 ✓）
+        self.should_stop = None
+        """可选：返回 ``True`` 就**中止等待** ✓（GUI 的"停"按钮用 —— 比如
+        ``bot.should_stop = stop_event.is_set`` ✓）。不给 = 从不中止 ✓"""
         self._matcher: Matcher | None = None
         self._ocr: ocr_mod.OcrClient | None = None
         self._windows: dict | None = None
@@ -348,6 +351,9 @@ class BotClient:
         :return: 选中的条目（dict ✓）或 ``None``（这轮没得刷 ✓）
         """
         for attempt in range(1, attempts + 1):
+            if self.should_stop is not None and self.should_stop():
+                self.say("被要求停下 —— 不挑目标了 ✓")
+                return None
             rows = self.read_anomalies()
             keepers = sorted((r for r in rows if r["keep"]),
                              key=lambda r: anomalies.distance_au(r["距离"]))
@@ -372,12 +378,13 @@ class BotClient:
 
     def watch(self, seconds: float, *, what: str, red_interval: float | None = None,
               mod_check=None, on_mod_off=None, mod_interval: float | None = None) -> str:
-        """等 ``seconds`` 秒，**顺便一直盯着** ✓ -> ``"done"`` / ``"red"``
+        """等 ``seconds`` 秒，**顺便一直盯着** ✓ -> ``"done"`` / ``"red"`` / ``"cancelled"``
 
         * 每 ``red_interval`` 秒看一次本地（红名 -> 立刻返回 ``"red"`` ✓）
           —— 不动键鼠 ✓ 抓屏能穿透遮挡 ✓ 不必抢焦点 ✓
         * 给了 ``mod_check`` 就每 ``mod_interval`` 秒复查一次装备 ——
           掉了就报警 + 调 ``on_mod_off()`` 重开 ✓（然后接着等 ✓）
+        * 设了 :attr:`should_stop` 且它返回 ``True`` -> 立刻返回 ``"cancelled"`` ✓
         """
         if red_interval is None:
             red_interval = float(getattr(self.settings, "红名检查间隔", 5.0))
@@ -389,6 +396,9 @@ class BotClient:
         t_log = t0 + 30
         self.say(f"等 {seconds:g} 秒（{what}）—— 期间每 {red_interval:g} 秒看一眼本地 ✓")
         while True:
+            if self.should_stop is not None and self.should_stop():
+                self.say(f"被要求停下（{what}）✓")
+                return "cancelled"
             now = time.monotonic()
             left = t0 + seconds - now
             if left <= 0:

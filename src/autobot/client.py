@@ -178,11 +178,20 @@ class BotClient:
         return grab_frame(self.client, settle=0.3).image
 
     def windows(self, *, refresh: bool = False) -> dict:
-        """7 个窗口的矩形 ✓ —— YOLO 跑在**子进程**（结果缓存 + 落盘 ✓）"""
+        """7 个窗口的矩形 ✓ —— YOLO 跑在**子进程**（结果缓存 + 落盘 ✓）
+
+        .. important::
+           **别每次刷新** ✗ —— YOLO 子进程冷启动要 import torch，
+           一次 10~20 秒 ✗（用户："再刷一下状态识别速度很慢" ✓）。
+           窗口在一局里几乎不动 ✓，所以：**有缓存就用缓存** ✓，
+           要强制重认就 ``refresh=True``，或重启面板 ✓。
+        """
         if self._windows is not None and not refresh:
             return self._windows
+        t0 = time.monotonic()
         wins = window_detect.detect_windows()
         self._windows = wins
+        self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
         try:
             p = self.profile_dir / "yolo" / "windows.json"
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +530,10 @@ class BotClient:
 
     def preflight(self) -> dict:
         """预检（**只读** ✓）：窗口 / 扫描器 / 装备 -> 摘要 ✓"""
-        wins = self.windows(refresh=True)
+        first = self._windows is None
+        wins = self.windows()          # 有缓存就用缓存 ✓（不再每次现场认 ✗）
+        if not first:
+            self.say("（窗口位置沿用上次 ✓ 快 ✓ —— 要重新认就重启面板 ✓）")
         got = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
                if c in wins]
         missing = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES

@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -96,23 +97,138 @@ def find_windows(model=None, img=None, *, conf: float = 0.35, imgsz: int = 960,
     return {k: v[1] for k, v in best.items()}
 
 
-def detect_windows(*, timeout: float = 240.0, conf: float = 0.35) -> dict:
-    """**子进程**跑一次窗口检测 -> ``{类名: (x1,y1,x2,y2)}`` ✓
+class _WindowServer:
+    """常驻找窗进程（stdin/stdout 各一行 JSON ✓）—— 模型**只加载一次** ✓
 
-    给长跑的主进程用 ✓ —— torch 只在子进程里加载，主进程干干净净 ✓
+    用户："不能预热Yolo嘛" ✓ —— 就是这个：第一次启动 ~10 秒（加载 torch+模型 ✗），
+    之后每次认窗 **1~2 秒** ✓（不用再冷启动 ✓）。
     """
-    r = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--json",
-         "--conf", str(conf)],
-        capture_output=True, text=True, encoding="utf-8", timeout=timeout,
-    )
-    if r.returncode != 0:
-        tail = (r.stderr or r.stdout or "").strip().splitlines()
-        raise RuntimeError("窗口检测失败：" + (tail[-1] if tail else f"exit={r.returncode}"))
-    return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def __init__(self) -> None:
+        self._p = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--serve"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True, encoding="utf-8", bufsize=1,
+        )
+
+    def _restart(self) -> None:
+        try:
+            if self._p.stdin:
+                self._p.stdin.close()
+        except Exception:
+            pass
+        try:
+            self._p.kill()
+        except Exception:
+            pass
+        self._p = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--serve"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True, encoding="utf-8", bufsize=1,
+        )
+
+    def detect(self, img, *, timeout: float = 90.0) -> dict:
+        import queue as _queue
+        import tempfile
+        import threading
+        import time
+
+        import cv2
+
+        fd, tmp = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            cv2.imwrite(tmp, img)
+            assert self._p.stdin is not None and self._p.stdout is not None
+            self._p.stdin.write(json.dumps({"png": tmp}) + "\n")
+            self._p.stdin.flush()
+            q: _queue.Queue = _queue.Queue()
+
+            def _read() -> None:
+                try:
+                    q.put(self._p.stdout.readline())
+                except Exception:
+                    q.put(None)
+
+            threading.Thread(target=_read, daemon=True).start()
+            try:
+                line = q.get(timeout=timeout)
+            except _queue.Empty:
+                self._restart()
+                raise RuntimeError(f"找窗进程超过 {timeout:g} 秒没回话 —— 已重启 ✓")
+            if not line:
+                self._restart()
+                raise RuntimeError("找窗进程没回话（它挂了）—— 已重启 ✓")
+            return json.loads(line)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+_SERVER: _WindowServer | None = None
+
+
+def detect_windows(img=None, *, fresh: bool = False, timeout: float = 90.0,
+                   conf: float = 0.35) -> dict:
+    """**常驻子进程**找窗 -> ``{类名: (x1,y1,x2,y2)}`` ✓
+
+    第一次调用启动进程 + 加载模型（~10 秒 ✗ 一次 ✓），之后每次 **1~2 秒** ✓
+    （用户："再刷一下状态识别速度很慢" / "不能预热Yolo嘛" ✓）
+
+    图像在主进程抓（``grab_frame`` ✓ 不碰 torch ✓），存成临时 png 发给它认 ✓
+    """
+    global _SERVER
+    if fresh and _SERVER is not None:
+        _SERVER._p.kill()
+        _SERVER = None
+    if img is None:
+        from .actions import grab_frame
+        from .window import find_eve_clients, restore_window
+
+        clients = find_eve_clients()
+        if not clients:
+            raise SystemExit("没找到 EVE 客户端")
+        client = clients[0]
+        if not client.capturable:
+            restore_window(client.hwnd, activate=True)
+            time.sleep(1.2)
+            client = find_eve_clients()[0]
+        img = grab_frame(client).image
+    if _SERVER is None:
+        _SERVER = _WindowServer()
+    return _SERVER.detect(img, timeout=timeout)
+
+
+def _serve() -> int:
+    """常驻模式：读一行 ``{"png": 路径}`` -> 回一行结果 ✓"""
+    model = load_model(None)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        if req.get("cmd") == "quit":
+            break
+        img = cv2.imdecode(np.fromfile(req["png"], dtype=np.uint8),
+                           cv2.IMREAD_COLOR)
+        if img is None:
+            out = {}
+        else:
+            out = find_windows(model, img)
+        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    return 0
 
 
 def main() -> int:
+    if "--serve" in sys.argv:               # 常驻找窗模式（detect_windows 拉起它 ✓）
+        return _serve()
+
     import argparse
 
     ap = argparse.ArgumentParser(description="找窗口（YOLO）")

@@ -86,6 +86,15 @@ class Panel:
         self._had_red = False
         self._buttons: list[tk.Button] = []
         self._orig_stdout = sys.stdout
+        self._logfile = None
+        try:                                   # **落盘** ✓ —— 出问题时有账可查 ✓
+            p = Path(__file__).resolve().parent.parent / "ui_profiles" / "yolo"
+            p.mkdir(parents=True, exist_ok=True)
+            self._logfile = open(p / "panel_log.txt", "a", encoding="utf-8")
+            self._logfile.write(f"\n===== 面板启动 {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+            self._logfile.flush()
+        except OSError:
+            pass
         self._build()
         sys.stdout = _Tee(self.q, self._orig_stdout)
         self.root.after(80, self._pump)
@@ -191,6 +200,12 @@ class Panel:
         """（只从 UI 线程调 ✓）—— 自带时间戳的（客户端 say ✓）不重复加 ✓"""
         if not _RE_TS.match(text):
             text = f"{time.strftime('%H:%M:%S')}  {text}"
+        if self._logfile is not None:                # 落盘（出问题时有账可查 ✓）
+            try:
+                self._logfile.write(f"{text}\n")
+                self._logfile.flush()
+            except OSError:
+                pass
         self.log.configure(state="normal")
         self.log.insert("end", f"{text}\n")
         self.log.see("end")
@@ -322,7 +337,11 @@ class Panel:
             self.monitor_on = False
             self.monitor_btn.config(text="开始盯本地（每 5 秒）")
             self.post_log("本地监视：停 ✓")
-        self.post_log("✗ 要求停下 —— 正在等的任务会尽快退 ✓（按键那一下不打断 ✗）")
+        if self.busy:
+            self.post_log("✗ 已请求停止 —— **等当前这一步走完**就退 ✓"
+                          "（按了键或正在读屏那一下不可打断 ✗，最多几十秒 ✓）")
+        else:
+            self.post_log("✗ 已请求停止（当前没有任务在跑 ✓）")
 
     # ================= 各个动作（都跑在工作线程里 ✓）=================
 
@@ -445,11 +464,19 @@ class Panel:
 
     def _on_close(self) -> None:
         self.monitor_on = False
+        self.stop_event.set()
         sys.stdout = self._orig_stdout
         try:
             if self.bot is not None:
-                self.bot.close()
+                self.bot.close()          # 顺手把 OCR 子进程也送走 ✓
         except Exception:
+            pass
+        try:
+            if self._logfile is not None:
+                self._logfile.write("===== 面板关闭 =====\n")
+                self._logfile.close()
+                self._logfile = None
+        except OSError:
             pass
         self.root.destroy()
 

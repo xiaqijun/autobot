@@ -104,24 +104,50 @@ class OcrClient:
         ocr.close()                                            # 或者用 with
 
     发过去的图会先存成临时 png（一张裁片写盘是 msec 级，比崩掉便宜得多 ✓）。
+
+    .. important::
+       **每次读都有超时** ✓ —— 实测踩过：worker 崩了之后 ``readline()`` 会
+       **永远卡住** ✗，上层"停"按钮也救不了（它卡在系统调用里 ✗）。
+       现在超时就杀掉重启 worker 并抛错 ✓ —— 上层最多卡 ``timeout`` 秒 ✓。
     """
 
-    def __init__(self, *, script=None, timeout: float = 120.0):
-        import subprocess
+    def __init__(self, *, script=None, timeout: float = 30.0):
         self._script = (Path(script) if script
                         else Path(__file__).resolve().parent / "ocr_worker.py")
         self._timeout = timeout
+        self._spawn()
+
+    def _spawn(self) -> None:
+        import subprocess
         self._p = subprocess.Popen(
             [sys.executable, str(self._script)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1,
         )
 
-    def read(self, img, *, region=None):
-        """返回 ``[(文字, 置信度, (x1, y1, x2, y2)), ...]``（已排好 ✓）"""
+    def _restart(self) -> None:
+        """杀掉当前的 worker，换一个新的 ✓（下次 read 会连上新进程 ✓）"""
+        try:
+            if self._p.stdin:
+                self._p.stdin.close()
+        except Exception:
+            pass
+        try:
+            self._p.kill()
+        except Exception:
+            pass
+        self._spawn()
+
+    def read(self, img, *, region=None, timeout: float | None = None):
+        """返回 ``[(文字, 置信度, (x1, y1, x2, y2)), ...]``（已排好 ✓）
+
+        超时（默认 30 秒）或 worker 挂了 -> **杀掉它重启** + 抛 ``RuntimeError`` ✓
+        """
         import json
         import os
+        import queue as _queue
         import tempfile
+        import threading
 
         import cv2
 
@@ -135,9 +161,25 @@ class OcrClient:
             assert self._p.stdin is not None and self._p.stdout is not None
             self._p.stdin.write(json.dumps({"png": tmp}) + "\n")
             self._p.stdin.flush()
-            line = self._p.stdout.readline()
+
+            q: _queue.Queue = _queue.Queue()
+
+            def _read_line() -> None:
+                try:
+                    q.put(self._p.stdout.readline())
+                except Exception:
+                    q.put(None)
+
+            threading.Thread(target=_read_line, daemon=True).start()
+            try:
+                line = q.get(timeout=self._timeout if timeout is None else timeout)
+            except _queue.Empty:
+                self._restart()
+                raise RuntimeError(f"ocr_worker 超过 {self._timeout:g} 秒没回话"
+                                   f"—— 已杀掉重启 ✓（它多半崩了 ✗）")
             if not line:
-                raise RuntimeError("ocr_worker 没回话（它挂了？）")
+                self._restart()
+                raise RuntimeError("ocr_worker 没回话（它挂了）—— 已杀掉重启 ✓")
             return [(t, float(s), tuple(b)) for t, s, b in json.loads(line)]
         finally:
             try:

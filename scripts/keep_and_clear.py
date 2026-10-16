@@ -222,6 +222,16 @@ COL_X1, COL_X2 = 100, 380
 
 TOP_NOTCHES = 60
 
+READ_BY = "ocr"
+"""读名单的方式 ✓
+
+``"ocr"``       —— 新：OCR 读扫描器（不动键鼠 ✓ 1~3 秒 ✓）
+``"keyboard"``  —— 旧：Shift+Down 扫到底 + Ctrl+C 读剪贴板（更慢、要动键鼠 ✗）
+
+用户："接下来重新做异常扫描，使用OCR" -> "替换吧"
+**要回滚就把这里改回 "keyboard"** ✓ —— 老路径原样留在代码里 ✓
+"""
+
 FULL_SWEEP = 45
 """拿全量名单时按多少下 ``Shift+Down``。比列表长就行 —— 越过末尾无害。"""
 
@@ -491,6 +501,32 @@ def runs_of(indices: list[int]) -> list[tuple[int, int]]:
     return out
 
 
+def read_scanner_ocr(client) -> list:
+    """**OCR 读扫描器名单** —— 替掉"Shift+Down 扫到底 + Ctrl+C 读剪贴板" ✓
+
+    用户："接下来重新做异常扫描，使用OCR" -> "替换吧"
+
+    返回的对象字段和原来**一致**（下游只用到两个 ✓）：
+
+        .name     名字原样（`废弃的古斯塔斯老巢（难度8）`）—— matches() 用它 ✓
+        .ident    身份键（原来是列表 ID，如 `OTN-952`）—— 复查比对用它 ✓
+
+    所以**不用去动 Anomaly 类** ✗ —— 用 SimpleNamespace 顶这两个字段就够 ✓
+
+    好处：**不动键盘、不点鼠标** ✓ 1~3 秒 ✓ 不用善后（清选择/挪光标）✓
+    区域由 YOLO 现场给「scanner」整框 ✓（不写死坐标 ✗）
+    """
+    import types
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from scan_anomalies import read_list
+
+    out = []
+    for r in read_list(client):
+        out.append(types.SimpleNamespace(name=r["名字"], ident=r["ID"] or r["名字"]))
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="按名字保留异常，清掉其余的（v3 键盘驱动）")
     ap.add_argument("--list", action="store_true",
@@ -575,9 +611,13 @@ def main() -> int:
         # 但会把**键盘焦点从列表上带走** —— 之后 Down 不生效、单击也不收敛，
         # 列表卡死在"全选"状态清不掉。Shift+Down 是列表自己的范围扩选，
         # 焦点不会跑。实测见 scripts/test_clear_all.py。
-        print("按住 Shift 连按 Down 扫到底 + 复制（一次拿全量名单）…")
-        shift_sweep(client, km, FULL_SWEEP, rng=rng)
-        full = copy_selection(km, attempts=3, rng=rng)
+        if READ_BY == "ocr":
+            print("OCR 读扫描器名单（不动键鼠）…")
+            full = read_scanner_ocr(client)
+        else:
+            print("按住 Shift 连按 Down 扫到底 + 复制（一次拿全量名单）…")
+            shift_sweep(client, km, FULL_SWEEP, rng=rng)
+            full = copy_selection(km, attempts=3, rng=rng)
         if not full:
             print("  ❌ 扫到底 + 复制没拿到内容 —— 中止")
             collapse(client, km, anchor, rng=rng)
@@ -704,12 +744,15 @@ def main() -> int:
         print()
         print("复查（重新读一遍列表）…")
         human_pause(rng, (0.3, 0.6))
-        scroll_list(client, km, win, TOP_NOTCHES, rng=rng)
-        human_pause(rng, (0.3, 0.6))
-        click_row(client, km, anchor, rng=rng)
-        human_pause(rng, (0.3, 0.6))
-        shift_sweep(client, km, FULL_SWEEP, rng=rng)
-        left = copy_selection(km, attempts=3, rng=rng) or []
+        if READ_BY == "ocr":
+            left = read_scanner_ocr(client)
+        else:
+            scroll_list(client, km, win, TOP_NOTCHES, rng=rng)
+            human_pause(rng, (0.3, 0.6))
+            click_row(client, km, anchor, rng=rng)
+            human_pause(rng, (0.3, 0.6))
+            shift_sweep(client, km, FULL_SWEEP, rng=rng)
+            left = copy_selection(km, attempts=3, rng=rng) or []
         left_ids = sorted(e.ident for e in left)
         if left_ids != sorted(ids):
             print(f"  ❌ 复查不过：列表里还有 {len(left)} 条，不是预期的 {len(ids)} 条")

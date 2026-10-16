@@ -127,6 +127,50 @@ def is_keep(c: dict) -> bool:
     return c["状态"] == "废弃" and c["类型"] == "古斯塔斯老巢"
 
 
+def read_list(client=None, *, img=None, box=None) -> list:
+    """给别的脚本用的入口：读扫描器 -> ``[{距离,ID,名字,信号,状态,类型,难度,keep}, ...]``
+
+    .. important::
+       **一帧只抓一次** ✗ —— 实测"抓帧 -> YOLO -> 再抓帧"= 访问违例 ✓
+       所以先把图抓下来，再交给 YOLO 和 OCR 共用 ✓
+    """
+    if client is None:
+        clients = find_eve_clients()
+        if not clients:
+            return []
+        client = clients[0]
+        if not client.capturable:
+            restore_window(client.hwnd, activate=True)
+            import time as _time
+            _time.sleep(1.2)
+            client = find_eve_clients()[0]
+    if img is None:
+        img = grab_frame(client).image
+    if box is None:
+        wins = find_windows(img=img)
+        if "scanner" not in wins:
+            return []
+        box = wins["scanner"]
+    x1, y1 = box[0], box[1]
+    ocr = OcrClient()
+    try:
+        items = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
+                 for t, s, b in ocr.read(img, region=box)]
+    finally:
+        ocr.close()
+
+    out = []
+    for r in parse_rows(group_rows(items)):
+        if not r["距离"]:
+            continue                      # 表头 / 未装配发射器 那些没有距离 ✓
+        c = classify(r["名字"])
+        r = dict(r)
+        r.update({"状态": c["状态"], "类型": c["类型"], "难度": c["难度"],
+                  "keep": is_keep(c)})
+        out.append(r)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="OCR 读扫描器异常列表")
     ap.add_argument("--keep", default="", help="只列出名字里含它的（如 废弃的古斯塔斯老巢）")

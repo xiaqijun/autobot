@@ -48,7 +48,22 @@ import numpy as np  # noqa: E402
 from autobot.actions import grab_frame  # noqa: E402
 from autobot.window import find_eve_clients, input_focus, restore_window  # noqa: E402
 
-DEFAULT_REGION = (1400, 235, 1910, 700)
+DEFAULT_REGION = (1400, 170, 1910, 700)
+"""总览列表区域 ``(x1, y1, x2, y2)``。
+
+.. important::
+   上边界原来写的 **235，把前两行整个切掉了** ✗ —— 实测：
+
+        y≈148  标签栏（跃迁/作战/…）
+        y≈181  **列标题**（距离 | 名字 | 类型 | 速度 | 联盟）
+        y≈200  **第一行数据**（0m | 空堡 | [FRT]）  ← 被切掉的就是它
+
+   后果是**假阴性**：最上面那一行读不到，于是"最近的物体"变成了第二行
+   （0.4AU），判成"不在建筑上" ✗ —— 而实际上就挂在那个空堡上 ✓。
+
+   RapidOCR 之所以能发现，是因为它读到了列标题「距离/名字/类型/速度/联盟」，
+   一眼看出上面还有内容 —— 手工拍坐标永远发现不了这种事 ✗。
+"""
 """默认判定区域 ``(x1, y1, x2, y2)`` —— **只框总览的行列表**。
 
 .. important::

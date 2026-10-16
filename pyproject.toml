@@ -20,6 +20,8 @@ dependencies = [
     "winrt-windows-globalization>=3.2.1",
     "winrt-windows-storage-streams>=3.2.1",
     "winrt-windows-foundation>=3.2.1",
+    "rapidocr-onnxruntime>=1.4.4",
+    "onnxruntime==1.19.2",
 ]
 
 [project.scripts]

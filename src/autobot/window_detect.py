@@ -203,6 +203,8 @@ def detect_windows(img=None, *, fresh: bool = False, timeout: float = 90.0,
 
 def _serve() -> int:
     """常驻模式：读一行 ``{"png": 路径}`` -> 回一行结果 ✓"""
+    import numpy as np                       # （serve 才用到 ✓ 主进程不碰 ✗）
+
     model = load_model(None)
     for line in sys.stdin:
         line = line.strip()

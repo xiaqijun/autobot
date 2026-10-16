@@ -1,13 +1,18 @@
 # 刷怪主循环 —— 可持续运行的流程
 
-> **一个进程从头管到尾**：读名单 -> 跃迁 -> 放无人机 -> 打 -> 收无人机 -> 再来 ✓
-> 入口就一条命令，配置全在 `scripts/settings.py` ✓（改配置不用碰代码 ✓）
+> **客户端 + 流程**的结构 ✓：`scripts/bot.py` 是入口，基础能力都在
+> `autobot.client`（一个会话对象 ✓），刷怪流程是插件之一（`autobot.flows.rat` ✓）——
+> 以后加别的刷怪流程不用再改这套骨架 ✓
+> 配置全在 `scripts/settings.py` ✓（改配置不用碰代码 ✓）
 >
 > ```powershell
-> uv run python scripts/farm_loop.py --check     # 预检（只读 ✓）
-> uv run python scripts/farm_loop.py --dry-run   # 演练（只读 + 念动作 ✗）
-> uv run python scripts/farm_loop.py --yes       # 真跑（一直转，Ctrl+C 停 ✓）
+> uv run python scripts/bot.py --list                # 有哪些流程
+> uv run python scripts/bot.py --check               # 预检（只读 ✓）
+> uv run python scripts/bot.py rat --dry-run         # 演练（只读 + 念动作 ✗）
+> uv run python scripts/bot.py rat --yes             # 真跑（一直转，Ctrl+C 停 ✓）
 > ```
+>
+> （老命令 `uv run python scripts/farm_loop.py ...` 还能用 —— 它转发到 `bot.py rat` ✓）
 
 ---
 
@@ -157,18 +162,22 @@ uv run python scripts/yolo/detect.py --save    # 验证 7/7 ✓
 
 ## 八、脚本一览
 
-| 脚本 | 干什么 | 动键鼠？ |
+| 脚本 / 模块 | 干什么 | 动键鼠？ |
 | --- | --- | --- |
-| **`farm_loop.py`** | **可持续主循环（现在的主入口 ✓）** | ✓ |
-| `yolo/detect.py` | 认 7 个窗口（整框 ✓）—— 主循环拿它当子进程用 ✓ | ✗ |
-| `scan_anomalies.py` | OCR 读扫描器 -> 目标清单（含"名字框"坐标 ✓） | ✗ |
-| `modules.py` | 开装备 + **先看状态**（峰值判据 ✓）+ `--status` | ✓ |
-| `local_watch.py` | 单独盯本地（红名 -> 报警 + 收机 + 跑路）—— 主循环已内置 ✓ | ✓ |
-| `warp_safe.py` | 跑路两级（安全点 -> 总览蓝条）—— 主循环已调它 ✓ | ✓ |
-| `keep_and_clear.py` | 老流程（v3 键盘清爽单）—— 新流程**用不到** ✓，留着备用 | ✓ |
-| `warp_to_den.py` / `rat.py` | 老流程（单步版）—— 新流程用不到 ✓ | ✓ |
-| `where_am_i.py` | 在不在建筑上 / 有没有残骸（手动查用 ✓） | ✓ |
-| `yolo/mask.py` / `train.py` | 布局变了才重训 ✓ | ✗ |
+| **`scripts/bot.py`** | **客户端入口**（`--list` / `--check` / `<流程> --dry-run|--yes` ✓） | — |
+| **`autobot.client`** | **客户端本体**：窗口/画面/OCR/YOLO/键鼠/监视/报警 —— 基础能力都在这 ✓ | ✓ |
+| **`autobot.flows.rat`** | 刷怪流程（主循环 ✓）—— 以后别的流程同在这儿加 ✓ | ✓ |
+| `scripts/farm_loop.py` | 老入口 —— 转发到 `bot.py rat` ✓ | — |
+| `scripts/settings.py` | 配置（客户端只读它 ✓） | ✗ |
+| `scripts/modules.py` | 开装备 CLI + 老接口（`open_defense` / `ensure_checked` ✓） | ✓ |
+| `scripts/scan_anomalies.py` | 读扫描器 CLI + 老接口（`read_list` —— keep_and_clear 还在用 ✓） | ✗ |
+| `scripts/local_watch.py` | 单独盯本地（主循环已内置 ✓；手动玩时用 ✓） | ✓ |
+| `scripts/warp_safe.py` | 跑路两级（主循环已内置 ✓；手动用 ✓） | ✓ |
+| `scripts/yolo/detect.py` | 找窗口 CLI（主循环用 `autobot.window_detect` 的子进程版 ✓） | ✗ |
+| `scripts/keep_and_clear.py` | 老流程（v3 键盘清爽单）—— 新流程**用不到** ✓，留着备用 | ✓ |
+| `scripts/warp_to_den.py` / `rat.py` | 老流程（单步版）—— 新流程用不到 ✓ | ✓ |
+| `scripts/where_am_i.py` | 在不在建筑上 / 有没有残骸（手动查用 ✓） | ✓ |
+| `scripts/yolo/mask.py` / `train.py` | 布局变了才重训 ✓ | ✗ |
 
 ---
 
@@ -183,7 +192,43 @@ uv run python scripts/yolo/detect.py --save    # 验证 7/7 ✓
 峰判据阈值    60 px               ← 2.3 倍 / 1.6 倍余量 ✓
 列表行高      20 px               ← 点行用（行框取 ±6px ✓）
 名字列       窗口内 x 100~380      ← 落点避开最右的"信号"箭头 ✓
-本地区域      (50, 330, 250, 700)  ← fc.LOCAL_REGION（窗口挪了要重量 ✗）
-总览区域      (1400, 170, 1910, 700) ← fc.DEFAULT_REGION（同上 ✗）
-安全点那行    (263, 530, 455, 549)  ← 跑路①用（一次性标定 ✗）
+本地区域      (50, 330, 250, 700)   ← settings.本地区域（窗口挪了要重量 ✗）
+总览区域      (1400, 170, 1910, 700) ← settings.总览区域（同上 ✗）
+安全点那行    (263, 530, 455, 549)  ← settings.安全点行（一次性标定 ✗）
+```
+
+## 十、客户端与流程（以后加新流程就靠这个 ✓）
+
+```
+scripts/bot.py ──> autobot.client（客户端：基础能力 ✓）──> autobot.flows.rat（流程 ✓）
+                          │
+                          ├─ 窗口/画面：grab / windows（YOLO 走子进程 ✓）
+                          ├─ 识别：read_anomalies（OCR 常驻进程 ✓）/ module_status / enemies_in_local
+                          ├─ 动作：press / ensure_modules（先看状态 ✓）/ warp_to_anomaly / escape
+                          └─ 监视：watch（等 + 盯红名 + 复查装备 ✓）
+```
+
+**加一个新流程（比如别的刷怪活）就三步** ✓：
+
+```
+1  写 autobot/flows/xxx.py —— 继承 Flow：
+       name = "xxx"                     # 命令行短名 ✓
+       title = "一句话说明"
+       def add_args(ap): ...            # 自己的参数（--cycles 这类是可选项 ✓）
+       def run(self, bot, args): ...    # 用 bot.* 那套能力编流程 ✓
+       def dry_run(self, bot, args):    # 建议有：演练只念不动 ✓
+2  在 autobot/flows/__init__.py 的 FLOWS 里注册一行 ✓
+3  uv run python scripts/bot.py xxx --dry-run   # 完 ✓
+```
+
+**流程里不要碰底层** ✗（torch / OCR 子进程 / 窗口句柄 / 焦点）——
+那些避坑规则全在客户端里 ✓（三条硬约束见本篇开头 ✓）
+
+**跑流程时的安全线**（客户端统一处理，流程不用管 ✓）：
+
+```
+观察（抓帧/OCR/看颜色）  -> 不抢焦点 ✓ 不闪屏 ✓（抓屏能穿透遮挡 ✓）
+动手（按键/点击）        -> 自动置顶 + 激活（focus 包住 ✓）
+不可逆动作前             -> is_clickable 核对"点得到" ✓ 名字对不上绝不跳 ✗
+长跑进程                 -> 永不 import torch/onnxruntime ✓（有测试盯着 ✓）
 ```

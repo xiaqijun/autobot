@@ -1,27 +1,25 @@
-"""开装备 —— 键位是自定义的：**ALT+F1 / ALT+F2 是防御装备** ✓。
+"""开装备（CLI）—— 逻辑在 :mod:`autobot.hotkey` / :mod:`autobot.hud` ✓
 
-    uv run python scripts/modules.py                  # 开防御装备（ALT+F1、ALT+F2）
-    uv run python scripts/modules.py --dry-run         # 只念键位，不真按
-    uv run python scripts/modules.py --keys "alt+f1,alt+f2,alt+f3"
-    uv run python scripts/modules.py --wait-ok         # 按之前先等你回车（对表用）
+    uv run python scripts/modules.py                 # 开防御装备（**先看状态** ✓ 已开的不按 ✓）
+    uv run python scripts/modules.py --dry-run       # 只念键位，不真按
+    uv run python scripts/modules.py --status        # 只看不动：峰值绿 + 开关状态 ✓
+    uv run python scripts/modules.py --no-check      # 不看状态直接按 ✗（老行为）
+    uv run python scripts/modules.py --keys "alt+f1,alt+f2"
+    uv run python scripts/modules.py --wait-ok       # 按之前先等你回车（对表用）
 
-用户："装备开启还没弄" / 键位："ALT+F1和ALT+F2" / 时机："**防御装备提前开**"
+别的代码怎么用 ✓：
 
-为什么单独一个脚本 + 为什么要留"提前开"的钩子
-----------------------------------------------
-"提前开"是刷怪的老习惯 ✓：**跃迁途中就把抗性开上** ✓ ——
-落地被反跳、被网住的时候才来得及反应 ✓。
+    from autobot.client import BotClient
+    bot.ensure_modules(settings.防御装备, what="防御装备")   # 先看状态再按 ✓（推荐 ✓）
 
-所以别的流程可以直接调它（起跳后、落地前 ✓）：
+    from modules import open_defense          # 老接口还在（不带状态检查 ✗）
+    from modules import open_defense_checked  # 带状态检查 ✓
 
-    from modules import open_defense
-    open_defense(km, rng=rng)          # 跳到一半时调用 ✓
-
-拟人化
-------
-按 :func:`autobot.human.human_key` ✓ —— 修饰键**包住**主键
-（Alt 先按下 -> F1 按下 -> F1 弹起 -> Alt 稍晚松开 ✓），
-两个键之间还有人的间隔 ✓ 不是"啪啪"两下 ✗。
+"先看状态"为什么必须（实测 ✓）
+-----------------------------
+    关着    峰值绿 7 ~ 26 像素       （只有顶上静态弧 ✓）
+    开着    4 ~ 173 像素之间**脉动**   （约 2 秒一个来回 ✓）
+    -> 采 2 秒取峰值 > 60 判"开着" ✓；已经开着的不按 ✗（防 toggle 误关 ✓）
 """
 
 from __future__ import annotations
@@ -32,58 +30,38 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE.parent / "src"))
+sys.path.insert(0, str(_HERE))
 
 import settings  # noqa: E402
 
-from autobot.human import human_key, human_pause  # noqa: E402
+from autobot.actions import grab_frame  # noqa: E402
+from autobot.hotkey import MOD_MAP, parse_hotkey, press_keys  # noqa: E402,F401
+from autobot.hud import (  # noqa: E402,F401
+    HUD_REGION,
+    green_mask,
+    sample_status as _sample_status,
+)
 from autobot.jdkey import JDKeyDevice, Modifier  # noqa: E402
 from autobot.window import find_eve_clients, input_focus, restore_window  # noqa: E402
 
 try:
-    DEFENSE = tuple(settings.防御装备)          # 从 scripts/settings.py 读 ✓
-except AttributeError:                          # 配置被删了也不至于崩 ✓
+    DEFENSE = tuple(settings.防御装备)
+except AttributeError:                              # 配置被删了也不至于崩 ✓
     DEFENSE = ("alt+f1", "alt+f2")
 """**防御装备**的键位（用户给的 ✓）。"""
 
-_MODS = {
-    "alt": Modifier.LALT, "lalt": Modifier.LALT, "ralt": Modifier.RALT,
-    "ctrl": Modifier.LCTRL, "lctrl": Modifier.LCTRL, "rctrl": Modifier.RCTRL,
-    "shift": Modifier.LSHIFT, "lshift": Modifier.LSHIFT, "rshift": Modifier.RSHIFT,
-    "win": Modifier.LGUI, "gui": Modifier.LGUI,
-}
 
-
-def parse_hotkey(spec: str) -> tuple[int, str]:
-    """``"alt+f1"`` -> ``(Modifier.LALT, "f1")``"""
-    mods = 0
-    key = ""
-    for part in spec.lower().replace(" ", "").split("+"):
-        if not part:
-            continue
-        if part in _MODS:
-            mods |= int(_MODS[part])
-        else:
-            key = part
-    if not key:
-        raise ValueError(f"键位里没认到主键：{spec!r}")
-    return mods, key
-
-
-def press_keys(km: JDKeyDevice, keys, *, rng: random.Random | None = None,
-               dry: bool = False) -> None:
-    """按一串组合键（拟人 ✓）"""
-    rng = rng or random.Random()
-    for spec in keys:
-        mods, key = parse_hotkey(spec)
-        names = "+".join(m.name for m in Modifier if int(m) & mods) or "（无）"
-        if dry:
-            print(f"  （演练）{spec:<10} -> 修饰 {names} + 主键 {key}")
-            continue
-        human_key(km, key, mods, rng=rng)          # 修饰键包住主键 ✓
-        print(f"  ✓ {spec}")
-        human_pause(rng, (0.35, 0.85))             # 两个装备之间也有人味 ✓
+def sample_status(client, *, seconds=None) -> list:
+    """（老接口 ✓）采一会儿看装备状态 —— 新代码用 ``BotClient.module_status`` ✓"""
+    return _sample_status(
+        lambda: grab_frame(client).image,
+        boxes=list(settings.装备图标位置),
+        seconds=settings.装备脉动秒数 if seconds is None else seconds,
+        threshold=settings.绿光晕峰值阈值,
+        keys=list(settings.装备键位顺序),
+    )
 
 
 def open_defense(km: JDKeyDevice, *, rng: random.Random | None = None,
@@ -92,6 +70,7 @@ def open_defense(km: JDKeyDevice, *, rng: random.Random | None = None,
 
     .. note::
        **不带状态检查** ✗ —— 新流程请用 :func:`open_defense_checked` ✓
+       （或者走客户端 ``bot.ensure_modules(...)`` ✓）
     """
     press_keys(km, keys, rng=rng, dry=dry)
 
@@ -100,19 +79,13 @@ def ensure_checked(client, km: JDKeyDevice, keys, *, rng: random.Random | None =
                    dry: bool = False) -> list:
     """**先看状态再按** ✓ —— 已经开着的**跳过** ✗（不然 toggle 反而把它关掉 ✓）
 
-    这是刷怪主循环里唯一安全的开装备方式 ✓：
-
-        开着  ->  跳过（不按 ✓）
-        关着  ->  按 ✓
-        （位置表里没有的键 -> 认不出状态 -> 照按 ✓）
-
     返回真正（会）按下去的键 ✓
     """
     keys = [k.strip() for k in keys if k.strip()]
     try:
         st = sample_status(client)
         on = {d["key"] for d in st if d["on"]}
-    except Exception as exc:                    # 读状态失败 -> 宁可不动 ✗
+    except Exception as exc:                        # 读状态失败 -> 宁可不动 ✗
         print(f"  ⚠️ 读装备状态失败（{exc}）—— 一个都不按 ✗")
         return []
     for k in keys:
@@ -127,37 +100,23 @@ def ensure_checked(client, km: JDKeyDevice, keys, *, rng: random.Random | None =
 
 def open_defense_checked(client, km: JDKeyDevice, *, rng: random.Random | None = None,
                          keys=DEFENSE, dry: bool = False) -> list:
-    """**防御装备提前开**（带状态保护 ✓）—— 跃迁途中调用这个 ✓"""
+    """**防御装备提前开**（带状态保护 ✓）"""
     return ensure_checked(client, km, keys, rng=rng, dry=dry)
 
 
-HUD_REGION = (900, 850, 1420, 1032)
-"""HUD 底部中间一带（电容环 + 装备托盘 ✓）—— 只在这儿找绿光晕，免得扫到满屏 ✓"""
-
-
-def _green_mask(img):
-    """亮绿色（绿明显压过红蓝 ✓）—— 装备"在转"的光晕就是这个色 ✓"""
-    import numpy as np
-    b = img[:, :, 0].astype(int)
-    g = img[:, :, 1].astype(int)
-    r = img[:, :, 2].astype(int)
-    return ((g - np.maximum(r, b) > 25) & (g > 70)).astype("uint8")
-
-
 def find_modules(img, *, region=HUD_REGION) -> list:
-    """找 HUD 上的装备图标 -> ``[{"box","cx","cy","ratio","on"}, ...]``
+    """找 HUD 上的装备图标 -> ``[{"box","cx","cy","ratio","on"}, ...]``（旧判据 ✗ 弃用 ✓）
 
-    **从上到下、行内从左到右** 排 ✓（和托盘的槽位顺序一致 ✓）
-
-    判据（实测 ✓）：开着 = 整圈亮绿光晕（绿占比 6.38% ✓）；
-                   关着 = 只剩顶上一小段静态绿弧（1.23% ✓）-> 阈值 3.5% ✓
+    .. note::
+       按"框内占比"判的**旧判据** —— 关着时顶上那条静态绿弧就占 3.8% ✗ 必误判 ✓。
+       现在用 :func:`sample_status`（峰值判据 ✓）。这个函数留着给早期脚本用 ✓
     """
     import cv2
     import numpy as np
 
     x0, y0, x1, y1 = region
     sub = img[y0:y1, x0:x1]
-    m = _green_mask(sub)
+    m = green_mask(sub)
     big = cv2.dilate(m * 255, np.ones((9, 9), np.uint8), iterations=1)
     n, _lab, st, _ce = cv2.connectedComponentsWithStats(big, 8)
 
@@ -182,38 +141,8 @@ def find_modules(img, *, region=HUD_REGION) -> list:
         out.append({"box": (bx1 + x0, by1 + y0, bx2 + x0, by2 + y0),
                     "cx": (bx1 + bx2) // 2 + x0, "cy": (by1 + by2) // 2 + y0,
                     "ratio": ratio, "on": ratio > settings.绿光晕阈值})
-    out.sort(key=lambda d: (round(d["cy"] / 40.0), d["cx"]))      # 上->下，行内左->右 ✓
+    out.sort(key=lambda d: (round(d["cy"] / 40.0), d["cx"]))     # 上->下，行内左->右 ✓
     return out
-
-
-def sample_status(client, *, seconds=None) -> list:
-    """采一会儿 -> 每个装备的**峰值绿像素数** + 开关状态 ✓
-
-    .. important::
-       为什么不能只采一帧 ✗：开着时绿光晕在**脉动**（实测 4 ~ 173，约 2 秒
-       一个来回 ✓）—— 撞上谷底就会误判成"关着" ✗（第一次测试就是这么翻的 ✓）
-
-       所以：连续采 ~2 秒，**取最大值** ✓
-    """
-    secs = settings.装备脉动秒数 if seconds is None else seconds
-    boxes = list(settings.装备图标位置)
-    peak = [0] * len(boxes)
-    from autobot.actions import grab_frame
-
-    t0 = time.time()
-    got = 0
-    while got == 0 or (time.time() - t0) < secs:
-        m = _green_mask(grab_frame(client).image)
-        for i, (x1, y1, x2, y2) in enumerate(boxes):
-            peak[i] = max(peak[i], int(m[y1:y2, x1:x2].sum()))
-        got += 1
-        time.sleep(0.25)
-
-    keys = list(settings.装备键位顺序)
-    return [{"box": b, "peak": peak[i],
-             "on": peak[i] > settings.绿光晕峰值阈值,
-             "key": keys[i] if i < len(keys) else "?"}
-            for i, b in enumerate(boxes)]
 
 
 def main() -> int:
@@ -229,9 +158,6 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.status:
-        import cv2
-
-        from autobot.actions import grab_frame
         clients = find_eve_clients()
         if not clients:
             print("没找到 EVE 客户端")

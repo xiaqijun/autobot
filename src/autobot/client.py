@@ -1,0 +1,456 @@
+"""客户端 —— **一个游戏会话的全部基础能力**都挂在这上面 ✓
+
+    from autobot.client import BotClient
+
+    with BotClient.connect(settings) as bot:      # settings = scripts/settings.py ✓
+        target = bot.pick_anomaly()               # OCR 读扫描器，挑最近的 ✓（不动键鼠 ✓）
+        bot.warp_to_anomaly(target)               # 点行 + 右键 + 跃迁至 0 m 内 ✓
+        bot.ensure_modules(settings.防御装备)       # 先看状态再按 ✓
+        bot.watch(45, what="落地")                 # 等 45 秒，期间盯本地 ✓
+
+分工
+----
+    autobot.client      **会话与能力**：窗口、画面、OCR、YOLO、键鼠、监视、报警 ✓
+    autobot.flows.*     **流程**：怎么按顺序用这些能力（刷怪 / 以后别的 ✓）
+
+三条硬约束都封在客户端里（流程代码不用管 ✓）
+--------------------------------------------
+1 **HID 只有一台** —— 所有输入都从这里发 ✓（一个进程调度全部 ✓）
+2 **torch/onnxruntime 和抓帧同进程会打架**（访问违例 ✗）——
+   YOLO 走子进程（:func:`autobot.window_detect.detect_windows` ✓）、
+   OCR 走常驻子进程（:class:`autobot.ocr.OcrClient` ✓）；
+   客户端只碰 cv2/numpy，可以一直抓帧 ✓
+3 **抓屏能穿透遮挡、鼠标不能** ✗ ——
+   观察（:meth:`BotClient.grab` / 各种 read_*）**不抢焦点** ✓；
+   动手（:meth:`BotClient.press` 等）自动 ``focus()``（置顶 + 激活）包住 ✓
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import time
+from pathlib import Path
+from typing import Any
+
+from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, window_detect
+from .actions import grab_frame, warp_to_row
+from .human import human_pause
+from .jdkey import JDKeyDevice
+from .roster import click_row
+from .scanner import ScanRow
+from .vision import Matcher
+from .window import find_eve_clients, input_focus, is_clickable, restore_window
+
+__all__ = ["BotClient"]
+
+
+class BotClient:
+    """一个 EVE 会话 —— 所有基础能力的总入口 ✓
+
+    :param settings: ``scripts/settings.py`` 那个模块 ✓ —— 客户端只**读**它的值
+        （键位/阈值/区域/时长 ✓），不自己再造一份配置 ✗
+
+    生命周期::
+
+        bot = BotClient.connect(settings)   # 找窗口、还原、准备好 ✓
+        try:  ...
+        finally: bot.close()                # 关 OCR 子进程等 ✓
+    """
+
+    def __init__(self, settings: Any, client, *, profile_dir=None, log=print,
+                 rng: random.Random | None = None, device: JDKeyDevice | None = None):
+        self.settings = settings
+        self.client = client                 # autobot.window.EveClient（游戏窗口 ✓）
+        self.profile_dir = Path(profile_dir) if profile_dir else _default_profile_dir()
+        self.log = log
+        self.rng = rng or random.Random()
+        self.device = device                 # JDKeyDevice（用到才连 ✓）
+        self._matcher: Matcher | None = None
+        self._ocr: ocr_mod.OcrClient | None = None
+        self._windows: dict | None = None
+
+    # ================= 连上 / 收工 =================
+
+    @classmethod
+    def connect(cls, settings: Any, *, profile_dir=None, log=print) -> "BotClient":
+        """找游戏窗口 -> 还原（最小化时）-> 建客户端 ✓"""
+        clients = find_eve_clients()
+        if not clients:
+            raise RuntimeError("没找到 EVE 客户端（游戏没开？）")
+        client = clients[0]
+        if not client.capturable:
+            log("客户端最小化了 —— 自动还原…")
+            restore_window(client.hwnd, activate=True)
+            time.sleep(1.2)
+            client = find_eve_clients()[0]
+            if not client.capturable:
+                raise RuntimeError("还原后还是抓不到画面（手动点出来再重跑 ✓）")
+        return cls(settings, client, profile_dir=profile_dir, log=log)
+
+    def close(self) -> None:
+        """收工：关掉常驻的 OCR 子进程 ✓（没有就不管 ✓）"""
+        if self._ocr is not None:
+            try:
+                self._ocr.close()
+            except Exception:
+                pass
+            self._ocr = None
+
+    def __enter__(self) -> "BotClient":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # ================= 日志 / 报警 / 设备 =================
+
+    def say(self, text: str) -> None:
+        """带时间戳的一行日志 ✓"""
+        self.log(f"{time.strftime('%H:%M:%S')}  {text}")
+
+    @staticmethod
+    def alarm(text: str) -> None:
+        """报警：控制台加框 + 响铃 ✓（local_watch 同款 ✓）"""
+        line = "!" * 72
+        print()
+        print(line)
+        print(f"  {text}")
+        print(line)
+        print("\a", end="", flush=True)
+        print()
+
+    def km(self) -> JDKeyDevice:
+        """硬件键鼠设备（第一次用到才连 ✓ —— hidapi 打不开要能报清楚 ✓）"""
+        if self.device is None:
+            self.device = JDKeyDevice()
+        return self.device
+
+    @property
+    def matcher(self) -> Matcher:
+        """菜单模板匹配器（惰性建 ✓）"""
+        if self._matcher is None:
+            self._matcher = Matcher(str(self.profile_dir), scales=(1.0,))
+        return self._matcher
+
+    @property
+    def ocr(self) -> ocr_mod.OcrClient:
+        """常驻 OCR 子进程（惰性起 ✓ 模型只加载一次 ✓）"""
+        if self._ocr is None:
+            self._ocr = ocr_mod.OcrClient()
+        return self._ocr
+
+    def focus(self):
+        """**动手**用的上下文：置顶 + 激活 ✓（用完自动撤销 ✓）
+
+        观察不需要它 ✗ —— 抓屏能穿透遮挡 ✓（详见 ``window.raise_window`` ✓）
+        """
+        return input_focus(self.client.hwnd, activate=True)
+
+    # ================= 画面 / 窗口 =================
+
+    def grab(self):
+        """抓一帧（**不抢焦点** ✓ 抓屏能穿透遮挡 ✓）"""
+        return grab_frame(self.client, settle=0.3).image
+
+    def windows(self, *, refresh: bool = False) -> dict:
+        """7 个窗口的矩形 ✓ —— YOLO 跑在**子进程**（结果缓存 + 落盘 ✓）"""
+        if self._windows is not None and not refresh:
+            return self._windows
+        wins = window_detect.detect_windows()
+        self._windows = wins
+        try:
+            p = self.profile_dir / "yolo" / "windows.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(wins, ensure_ascii=False, indent=1),
+                         encoding="utf-8")
+        except OSError:
+            pass
+        return wins
+
+    def scanner_box(self) -> tuple:
+        """扫描器窗口的整框（画面坐标 ✓）—— 认不到会刷新一次再试 ✓"""
+        box = self.windows().get("scanner")
+        if box is None:
+            box = self.windows(refresh=True).get("scanner")
+        if box is None:
+            raise RuntimeError("画面里没认到扫描器窗口（它关着？被压住了？）")
+        return box
+
+    # ================= 读（识别 —— 都不动键鼠 ✓）=================
+
+    def read_anomalies(self) -> list:
+        """OCR 读扫描器 -> 条目列表 ✓（含 ``keep`` 标记和「名字框」✓）
+
+        **一帧只抓一次** ✗ —— 抓一张图，YOLO 的框和这张图一起交给 OCR ✓
+        """
+        box = self.scanner_box()
+        img = self.grab()
+        s = self.settings
+        return anomalies.read_anomalies(
+            self.ocr, img, box,
+            keep_state=str(getattr(s, "保留状态", "废弃")),
+            keep_type=str(getattr(s, "保留类型", "古斯塔斯老巢")),
+        )
+
+    def row_box(self, rec: dict) -> ScanRow:
+        """OCR 条目 -> **可点的行框** ✓"""
+        return anomalies.row_box(rec, self.scanner_box())
+
+    def module_status(self) -> list:
+        """装备图标的峰值绿像素 + 开关状态 ✓（采 ~2 秒取峰值 ✓ 防脉动误判 ✓）"""
+        s = self.settings
+        return hud.sample_status(
+            self.grab,
+            boxes=getattr(s, "装备图标位置", ()),
+            seconds=float(getattr(s, "装备脉动秒数", 2.0)),
+            threshold=float(getattr(s, "绿光晕峰值阈值", 60)),
+            keys=list(getattr(s, "装备键位顺序", ())),
+        )
+
+    def enemies_in_local(self) -> list:
+        """本地名单里的红名 -> ``[(y1, y2, 红像素数), ...]``（``[]`` = 没有 ✓）"""
+        region = getattr(self.settings, "本地区域", tint.LOCAL_REGION)
+        img = self.grab()
+        t, (x1, y1, _x2, _y2) = tint.tint_of(img, region, "red")
+        return tint.enemy_rows(t, y1)
+
+    def blue_overview(self) -> tuple[list, tuple]:
+        """总览里蓝色底纹的行 -> ``([(y1, y2, 占比), ...], 区域)`` ✓"""
+        region = getattr(self.settings, "总览区域", tint.DEFAULT_REGION)
+        img = self.grab()
+        t, (x1, y1, x2, y2) = tint.tint_of(img, region, "blue")
+        return tint.blue_rows(t, y1, x2 - x1), (x1, y1, x2, y2)
+
+    # ================= 动（输入 —— 自动置顶 ✓）=================
+
+    def press(self, keys, *, what: str = "") -> list:
+        """按一串组合键（拟人 ✓）—— 自动置顶 + 激活 ✓，返回真按了的键 ✓"""
+        keys = [k.strip() for k in keys if k and k.strip()]
+        if not keys:
+            return []
+        if what:
+            self.say(f"{what}（{'、'.join(keys)}）…")
+        with self.focus():
+            time.sleep(0.3)
+            hotkey.press_keys(self.km(), keys, rng=self.rng)
+        return keys
+
+    def ensure_modules(self, keys, *, what: str = "装备") -> list:
+        """**先看状态再按** ✓ —— 已经开着的**跳过** ✗（防 toggle 误关 ✓）
+
+        返回真正按下去的键 ✓；读状态失败就**一个都不按** ✗（宁可不动 ✓）
+        """
+        keys = [k.strip() for k in keys if k and k.strip()]
+        if not keys:
+            return []
+        try:
+            st = self.module_status()
+        except Exception as exc:
+            self.say(f"⚠️ 读装备状态失败（{exc}）—— 一个都不按 ✗")
+            return []
+        on = {d["key"] for d in st if d["on"]}
+        for k in keys:
+            if k in on:
+                self.say(f"⏭️ {k} 已经开着 —— 跳过（防 toggle 误关 ✓）")
+        todo = [k for k in keys if k not in on]
+        if not todo:
+            self.say(f"{what}：要开的都开着呢 ✓")
+            return []
+        return self.press(todo, what=f"开{what}")
+
+    def launch_drones(self) -> list:
+        """放无人机（``settings.放无人机`` ✓）"""
+        return self.press([getattr(self.settings, "放无人机", "shift+f")], what="放无人机")
+
+    def recall_drones(self) -> list:
+        """收无人机（``settings.收无人机`` ✓）"""
+        return self.press([getattr(self.settings, "收无人机", "shift+r")], what="收无人机")
+
+    def rescan(self) -> bool:
+        """重扫扫描器（``settings.重扫热键`` 没配就**不动** ✓ 返回是否按了 ✓）"""
+        key = str(getattr(self.settings, "重扫热键", "") or "")
+        if not key:
+            return False
+        self.press([key], what="重扫扫描器")
+        return True
+
+    def warp_to_anomaly(self, rec_or_row) -> bool:
+        """点那一行（选中）-> 右键 -> 跃迁至 0 m 内 ✓（没点到 = ``False`` ✗）
+
+        动手前先核对"这个点真的能送到游戏"（``is_clickable`` ✓）——
+        被别的窗口挡住时点击会**静默失效** ✗（实测踩过 ✓）
+        """
+        row = rec_or_row if isinstance(rec_or_row, ScanRow) else self.row_box(rec_or_row)
+        with self.focus():
+            time.sleep(0.35)
+            cx = (row.x1 + row.x2) // 2
+            cy = (row.top + row.bottom) // 2
+            if not is_clickable(self.client, cx, cy):
+                raise RuntimeError("那一行点不到（被别的窗口挡了？）—— 不跳 ✗")
+            self.say("单击目标那一行（选中 ✓）…")
+            click_row(self.client, self.km(), row, rng=self.rng)
+            human_pause(self.rng, (0.25, 0.5))
+            self.say("右键 -> 跃迁至 0 m 内…")
+            return warp_to_row(self.client, self.km(), self.matcher, row)
+
+    def escape(self, *, no_escape: bool = False) -> bool:
+        """应急：**收无人机 -> 跑路** ✓
+
+        跑路两级（和 ``warp_safe.py`` 一致 ✓）：
+
+            ① 「安全点」窗口那一行（位置固定、内容无歧义 ✓）
+            ② 总览里**蓝色底纹**那条（取最上面 = 最近 ✓）
+        """
+        self.recall_drones()
+        if no_escape:
+            self.alarm("不跑路（no_escape）—— 自己判断 ✗")
+            return False
+
+        with self.focus():
+            human_pause(self.rng, (0.2, 0.4))
+            self.say("跑路①：试「安全点」窗口那一行…")
+            x1, y1, x2, y2 = getattr(self.settings, "安全点行", (263, 530, 455, 549))
+            row = ScanRow(index=0, top=y1, bottom=y2, x1=x1, x2=x2)
+            if warp_to_row(self.client, self.km(), self.matcher, row):
+                self.say("✅ 跃迁指令已发（安全点）")
+                return True
+
+        # 没点到 -> 按一下 Esc 关掉可能弹出来的菜单 ✓ -> 退到总览那条
+        self.press(["esc"])
+        human_pause(self.rng, (0.3, 0.6))
+        with self.focus():
+            self.say("跑路②：退到总览，找蓝色底纹那条…")
+            try:
+                rows, (ox1, _oy1, ox2, _oy2) = self.blue_overview()
+            except Exception as exc:
+                self.alarm(f"读总览失败（{exc}）—— **手动跳** ✗")
+                return False
+            if not rows:
+                self.alarm("总览里没有蓝色底纹的行 —— **手动跳** ✗")
+                return False
+            a, b, _f = rows[0]
+            mid = (a + b) // 2
+            row = ScanRow(index=0, top=mid - 11, bottom=mid + 11,
+                          x1=ox1 + 20, x2=ox2 - 20)
+            if warp_to_row(self.client, self.km(), self.matcher, row):
+                self.say("✅ 跃迁指令已发（总览蓝条）")
+                return True
+            self.alarm("总览那条也没点到 —— **手动跳** ✗")
+            return False
+
+    # ================= 挑目标 / 等（监视）=================
+
+    def pick_anomaly(self, *, attempts: int = 3, press_allowed: bool = True) -> dict | None:
+        """读扫描器 -> 挑**最近的**要刷的那种 ✓（没有就重扫重试 ✓）
+
+        :param press_allowed: ``False`` = 演练模式，**不按重扫键** ✗
+        :return: 选中的条目（dict ✓）或 ``None``（这轮没得刷 ✓）
+        """
+        for attempt in range(1, attempts + 1):
+            rows = self.read_anomalies()
+            keepers = sorted((r for r in rows if r["keep"]),
+                             key=lambda r: anomalies.distance_au(r["距离"]))
+            if keepers:
+                t = keepers[0]
+                self.say(f"目标：{t['距离']:<10} {t['ID']:<8} {t['名字']}"
+                         f"    （读到 {len(rows)} 条 / 要刷的 {len(keepers)} 个）")
+                return t
+            self.say(f"扫描器里没有要刷的异常（读到 {len(rows)} 条）")
+            if attempt >= attempts:
+                break
+            if press_allowed and self.rescan():
+                time.sleep(8.0)
+            elif press_allowed:
+                wait = float(getattr(self.settings, "没有目标等待秒数", 60.0))
+                self.say(f"→ 没配「重扫热键」—— 等 {wait:g} 秒再读一遍")
+                time.sleep(wait)
+            else:
+                self.say("→ 演练：不按键、不等待 ✓")
+                break
+        return None
+
+    def watch(self, seconds: float, *, what: str, red_interval: float | None = None,
+              mod_check=None, on_mod_off=None, mod_interval: float | None = None) -> str:
+        """等 ``seconds`` 秒，**顺便一直盯着** ✓ -> ``"done"`` / ``"red"``
+
+        * 每 ``red_interval`` 秒看一次本地（红名 -> 立刻返回 ``"red"`` ✓）
+          —— 不动键鼠 ✓ 抓屏能穿透遮挡 ✓ 不必抢焦点 ✓
+        * 给了 ``mod_check`` 就每 ``mod_interval`` 秒复查一次装备 ——
+          掉了就报警 + 调 ``on_mod_off()`` 重开 ✓（然后接着等 ✓）
+        """
+        if red_interval is None:
+            red_interval = float(getattr(self.settings, "红名检查间隔", 5.0))
+        if mod_interval is None:
+            mod_interval = float(getattr(self.settings, "装备复查秒数", 60.0))
+        t0 = time.monotonic()
+        t_red = t0
+        t_mod = t0 + mod_interval
+        t_log = t0 + 30
+        self.say(f"等 {seconds:g} 秒（{what}）—— 期间每 {red_interval:g} 秒看一眼本地 ✓")
+        while True:
+            now = time.monotonic()
+            left = t0 + seconds - now
+            if left <= 0:
+                return "done"
+            if mod_check is not None and now >= t_mod:
+                t_mod = now + mod_interval
+                try:
+                    off = mod_check()
+                except Exception as exc:
+                    self.say(f"⚠️ 复查装备失败（{exc}）")
+                    off = []
+                if off and on_mod_off is not None:
+                    self.alarm(f"防御装备掉了（{'、'.join(off)}）—— 重开 ✗")
+                    on_mod_off()
+                continue
+            if now >= t_red:
+                t_red = now + red_interval
+                try:
+                    rows = self.enemies_in_local()
+                except Exception as exc:
+                    self.say(f"⚠️ 看本地失败（{exc}）—— 稍后再看")
+                    rows = []
+                if rows:
+                    total = sum(b - a + 1 for a, b, _ in rows)
+                    self.alarm(f"本地出现红名！{len(rows)} 段红色（共 {total} 行扫描线）")
+                    return "red"
+            if now >= t_log:
+                self.say(f"  （{what}还剩 {max(0.0, left):.0f} 秒）")
+                t_log = now + 60
+            time.sleep(0.25)
+
+    # ================= 预检 =================
+
+    def preflight(self) -> dict:
+        """预检（**只读** ✓）：窗口 / 扫描器 / 装备 -> 摘要 ✓"""
+        wins = self.windows(refresh=True)
+        got = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+               if c in wins]
+        missing = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+                   if c not in wins]
+        self.say(f"窗口 {len(got)}/7：" + "、".join(got))
+        if missing:
+            self.say(f"⚠️ 没认到：{'、'.join(missing)}"
+                     f"（关着？被压住？—— 总览一次只显示一页，少一个是正常的 ✓）")
+
+        rows = self.read_anomalies()
+        keepers = sorted((r for r in rows if r["keep"]),
+                         key=lambda r: anomalies.distance_au(r["距离"]))
+        self.say(f"扫描器读到 {len(rows)} 条，要刷的有 {len(keepers)} 个：")
+        for i, r in enumerate(keepers[:5]):
+            self.say(f"   {'★最近' if i == 0 else '     '} {r['距离']:<10} "
+                     f"{r['ID']:<8} {r['名字']}")
+        if len(keepers) > 5:
+            self.say(f"   …… 还有 {len(keepers) - 5} 个")
+
+        st = self.module_status()
+        for i, d in enumerate(st):
+            self.say(f"   装备#{i + 1}  峰值绿 {d['peak']:>4d}px  "
+                     f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
+        return {"windows": wins, "rows": rows, "keepers": keepers, "modules": st}
+
+
+def _default_profile_dir() -> Path:
+    """``ui_profiles/``（仓库根下 ✓）"""
+    return window_detect.REPO_DIR / "ui_profiles"

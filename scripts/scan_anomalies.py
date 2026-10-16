@@ -127,6 +127,27 @@ def is_keep(c: dict) -> bool:
     return c["状态"] == "废弃" and c["类型"] == "古斯塔斯老巢"
 
 
+def distance_au(text: str) -> float:
+    """``51.93AU`` / ``2.05 AU`` / ``13,394k`` -> 数值（排队用 ✓）
+
+    k（千公里）和 m（米）都折算成 AU ✓，这样"近→远"排得对 ✓。
+    """
+    t = text.replace(" ", "").replace(",", "").lower()
+    m = re.match(r"^([\d.]+)(au|km|k|m)?", t)
+    if not m:
+        return 1e9
+    try:
+        n = float(m.group(1))
+    except ValueError:
+        return 1e9
+    unit = m.group(2) or "au"
+    if unit == "au":
+        return n
+    if unit in ("k", "km"):
+        return n / 149_597_871 * (1000 if unit == "k" else 1)
+    return n / 1.496e11                        # 米
+
+
 def read_list(client=None, *, img=None, box=None) -> list:
     """给别的脚本用的入口：读扫描器 -> ``[{距离,ID,名字,信号,状态,类型,难度,keep}, ...]``
 
@@ -229,11 +250,13 @@ def main() -> int:
             parsed = f"{c['状态'] or '—'}/{c['类型'] or '—'}/{lv}"
             print(f"  {mark} {r['距离']:<10} {r['ID']:<8} {r['名字']:<26} -> {parsed}")
         print()
-        print(f"  **要留的（废弃的古斯塔斯老巢）：{n_keep} 条**")
-        for r in rows:
-            c = classify(r["名字"])
-            if is_keep(c):
-                print(f"      {r['距离']:<10} {r['ID']:<8} {r['名字']}")
+        keepers = [r for r in rows if is_keep(classify(r["名字"]))]
+        keepers.sort(key=lambda r: distance_au(r["距离"]))
+        print(f"  **目标（废弃的古斯塔斯老巢）：{len(keepers)} 条**（按距离 近→远 ✓）")
+        print()
+        for i, r in enumerate(keepers):
+            flag = "★最近" if i == 0 else "     "
+            print(f"    {flag} {r['距离']:<10} {r['ID']:<8} {r['名字']}")
         if args.keep:
             hit = [r for r in rows if args.keep in r["名字"]]
             print(f"  （另：名字含「{args.keep}」的 {len(hit)} 条）")

@@ -472,6 +472,17 @@ class BotClient:
         for i, d in enumerate(st):
             self.say(f"   装备#{i + 1}  峰值 {d['peak']:>4d}px / 波动 {d['spread']:>3d}px  "
                      f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
+
+        try:                                   # 友军 = 总览里**蓝色底纹的行** ✓（跑路用 ✓）
+            blue, _region = self.blue_overview()
+            if blue:
+                self.say(f"   友军/安全建筑：总览里有 {len(blue)} 条蓝色底纹的行（跑路的目标 ✓）")
+            else:
+                self.say("   友军/安全建筑：**没看到蓝色底纹**"
+                         "（总览切到「跃迁」页，或者那页上真没有 ✓）")
+        except Exception as exc:
+            self.say(f"   友军/安全建筑：看不了（{exc}）")
+
         return {"windows": wins, "rows": rows, "keepers": keepers, "modules": st}
 
 

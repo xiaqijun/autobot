@@ -24,3 +24,9 @@ ui_profiles/yolo/dataset/
 ui_profiles/yolo/runs/
 ui_profiles/yolo/detect.png
 ui_profiles/ocr/
+
+# 运行期产物：诊断大图 / 窗口缓存 / 面板日志（留在盘上，不进 git）
+ui_profiles/yolo/windows.json
+ui_profiles/yolo/panel_log.txt
+ui_profiles/yolo/fail_*.png
+ui_profiles/yolo/state_now.png

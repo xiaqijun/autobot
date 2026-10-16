@@ -16,3 +16,11 @@ desktop.ini
 # 便携 7-Zip（第三方工具，仅本地用于解 .rar，不入库）
 tools/7z.exe
 tools/7z.dll
+
+# YOLO 数据与模型（可再生的产物，图片/权重不进 git）
+ui_profiles/yolo/images/
+ui_profiles/yolo/labels/
+ui_profiles/yolo/dataset/
+ui_profiles/yolo/runs/
+ui_profiles/yolo/detect.png
+ui_profiles/ocr/

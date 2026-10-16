@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import random
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from .roster import click_row
 from .scanner import ScanRow
 from .vision import Matcher
 from .window import find_eve_clients, input_focus, is_clickable, restore_window
+from .window import ensure_foreground
 
 __all__ = ["BotClient"]
 
@@ -143,12 +145,23 @@ class BotClient:
             self._ocr = ocr_mod.OcrClient()
         return self._ocr
 
+    @contextmanager
     def focus(self):
-        """**动手**用的上下文：置顶 + 激活 ✓（用完自动撤销 ✓）
+        """**动手**用的上下文：置顶 + 激活 + **确认焦点真拿到了** ✓（用完自动撤销 ✓）
 
         观察不需要它 ✗ —— 抓屏能穿透遮挡 ✓（详见 ``window.raise_window`` ✓）
+
+        .. important::
+           光 SetWindowPos **不够** ✗ —— 别的进程占着前台时，Windows 会**默默拒绝**
+           这次激活，于是"按键发出去了、游戏一点反应没有"（实测踩过 ✓：
+           面板里点「放无人机」，日志 3 个 ✓ shift+f，游戏里没动静 ✓）。
+           所以这里核一遍前台，必要时走 :func:`~autobot.window.ensure_foreground`
+           的兜底（AttachThreadInput / ALT trick ✓）
         """
-        return input_focus(self.client.hwnd, activate=True)
+        with input_focus(self.client.hwnd, activate=True):
+            if not ensure_foreground(self.client.hwnd):
+                self.say("⚠️ 游戏窗口没拿到前台焦点 —— 按键可能送不进去 ✗")
+            yield
 
     # ================= 画面 / 窗口 =================
 
@@ -201,13 +214,14 @@ class BotClient:
         return anomalies.row_box(rec, self.scanner_box())
 
     def module_status(self) -> list:
-        """装备图标的峰值绿像素 + 开关状态 ✓（采 ~2 秒取峰值 ✓ 防脉动误判 ✓）"""
+        """装备图标的峰值/波动 + 开关状态 ✓（采 ~4 秒 —— 防脉动误判 ✓）"""
         s = self.settings
         return hud.sample_status(
             self.grab,
             boxes=getattr(s, "装备图标位置", ()),
-            seconds=float(getattr(s, "装备脉动秒数", 2.0)),
-            threshold=float(getattr(s, "绿光晕峰值阈值", 60)),
+            seconds=float(getattr(s, "装备脉动秒数", 4.0)),
+            peak_threshold=float(getattr(s, "绿光晕峰值阈值", 150)),
+            spread_threshold=float(getattr(s, "绿光晕波动阈值", 30)),
             keys=list(getattr(s, "装备键位顺序", ())),
         )
 
@@ -456,7 +470,7 @@ class BotClient:
 
         st = self.module_status()
         for i, d in enumerate(st):
-            self.say(f"   装备#{i + 1}  峰值绿 {d['peak']:>4d}px  "
+            self.say(f"   装备#{i + 1}  峰值 {d['peak']:>4d}px / 波动 {d['spread']:>3d}px  "
                      f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
         return {"windows": wins, "rows": rows, "keepers": keepers, "modules": st}
 

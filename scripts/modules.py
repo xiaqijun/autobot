@@ -59,7 +59,8 @@ def sample_status(client, *, seconds=None) -> list:
         lambda: grab_frame(client).image,
         boxes=list(settings.装备图标位置),
         seconds=settings.装备脉动秒数 if seconds is None else seconds,
-        threshold=settings.绿光晕峰值阈值,
+        peak_threshold=settings.绿光晕峰值阈值,
+        spread_threshold=settings.绿光晕波动阈值,
         keys=list(settings.装备键位顺序),
     )
 
@@ -169,9 +170,11 @@ def main() -> int:
             client = find_eve_clients()[0]
         mods = sample_status(client)
         for i, d in enumerate(mods):
-            print(f"  #{i + 1}  ({d['box'][0]},{d['box'][1]})  峰值绿 {d['peak']:>4d} px  "
+            print(f"  #{i + 1}  ({d['box'][0]},{d['box'][1]})  峰值 {d['peak']:>4d}px / "
+                  f"波动 {d['spread']:>3d}px  "
                   f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
-        print(f"  （采了约 {settings.装备脉动秒数} 秒取峰值 ✓ 阈值 {settings.绿光晕峰值阈值} ✓）")
+        print(f"  （采了约 {settings.装备脉动秒数} 秒 ✓ "
+              f"波动 {settings.绿光晕波动阈值}+ 或 峰值 {settings.绿光晕峰值阈值}+ = 开着 ✓）")
         return 0
 
     keys = [k.strip() for k in args.keys.split(",") if k.strip()]

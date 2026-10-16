@@ -97,3 +97,29 @@ def test_blue_rows_synthetic():
     t[20:24, :] = True                                   # 一整行蓝底纹（4 条线 ✓）
     rows = blue_rows(t, offset_y=50, region_w=200)
     assert rows and rows[0][0] == 70 and rows[0][1] == 73
+
+
+def test_hud_module_criterion():
+    """装备判据（2026-10-16 重定 ✓）：平的=关着 / **脉动**=开着 / 一直很亮=开着 ✓"""
+    import itertools
+
+    from autobot.hud import sample_status
+
+    boxes = [(0, 0, 20, 20)]
+    dark = np.zeros((20, 20, 3), dtype=np.uint8)
+    lit = np.zeros((20, 20, 3), dtype=np.uint8)
+    lit[:, :, 1] = 200                                   # 纯绿 -> 整个框都在掩膜里 ✓
+
+    # 关着：平的一条线（静态绿弧那种"稳" ✓）-> 关着 ✓
+    st = sample_status(lambda: dark, boxes=boxes, seconds=0.3, frame_interval=0.05)
+    assert not st[0]["on"] and st[0]["spread"] == 0
+
+    # 开着（脉动）-> 波动大 -> 开着 ✓
+    pulses = itertools.cycle([dark, lit, dark, lit])
+    st2 = sample_status(lambda: next(pulses), boxes=boxes, seconds=0.4,
+                        frame_interval=0.05)
+    assert st2[0]["on"] and st2[0]["spread"] > 0
+
+    # 开着（一直很亮，不脉动）-> 峰值高 -> 开着 ✓
+    st3 = sample_status(lambda: lit, boxes=boxes, seconds=0.3, frame_interval=0.05)
+    assert st3[0]["on"] and st3[0]["peak"] >= 150

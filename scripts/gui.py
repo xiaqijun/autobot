@@ -218,6 +218,8 @@ class Panel:
                     self._show_status(payload)
                 elif kind == "local":
                     self._show_local(payload)
+                elif kind == "modules":
+                    self._show_modules(payload)
                 elif kind == "done":
                     self.busy = False
                     self._set_busy_ui(False)
@@ -245,10 +247,13 @@ class Panel:
             self.var_target.set(f"★ {k['距离']}  {k['ID']}  {k['名字']}")
         else:
             self.var_target.set("（没有废弃的古斯塔斯老巢 ✗）")
-        st = res.get("modules") or []
+        self._show_modules(res.get("modules") or [])
+
+    def _show_modules(self, st: list) -> None:
         self.var_modules.set("   ".join(
-            f"{i + 1}.{d['key']} {'开着' if d['on'] else '关着'}(峰值{d['peak']})"
-            for i, d in enumerate(st)))
+            f"{i + 1}.{d['key']} {'开着' if d['on'] else '关着'}"
+            f"(峰值{d['peak']}/波动{d['spread']})"
+            for i, d in enumerate(st)) or "—")
 
     def _show_local(self, rows: list) -> None:
         if rows:
@@ -337,9 +342,19 @@ class Panel:
         rows = self.bot.enemies_in_local()
         self.q.put(("local", rows))
 
+    def _refresh_modules(self) -> None:
+        """动过装备之后重新读一遍状态（免得面板停在旧值上 ✓ ~4 秒）"""
+        try:
+            st = self.bot.module_status()
+        except Exception as exc:
+            self.post_log(f"⚠️ 刷新装备状态失败（{exc}）")
+            return
+        self.q.put(("modules", st))
+
     def action_modules(self) -> None:
         keys = list(getattr(settings, "防御装备", ["alt+f1", "alt+f2"]))
         self.bot.ensure_modules(keys, what="防御装备")
+        self._refresh_modules()          # 按完马上刷新显示 ✓
 
     def action_launch(self) -> None:
         self.bot.launch_drones()
@@ -357,6 +372,7 @@ class Panel:
             self.post_log("✅ 跃迁指令已发 —— 别忘了「开防御装备」⚠")
         else:
             self.post_log("❌ 没点到「跃迁至 0 m 内」—— 没跳 ✓")
+        self._refresh_modules()
 
     def action_escape(self) -> None:
         ok = self.bot.escape(no_escape=False)

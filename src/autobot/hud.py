@@ -35,27 +35,49 @@ def green_mask(img):
     return ((g - np.maximum(r, b) > 25) & (g > 70)).astype("uint8")
 
 
-def sample_status(grab, *, boxes, seconds: float = 2.0, threshold: float = 60.0,
-                  keys=(), frame_interval: float = 0.25) -> list:
-    """采一会儿 -> 每个装备的**峰值绿像素数** + 开关状态 ✓
+def sample_status(grab, *, boxes, seconds: float = 4.0, peak_threshold: float = 150.0,
+                  spread_threshold: float = 30.0, keys=(),
+                  frame_interval: float = 0.25) -> list:
+    """采一会儿 -> 每件装备的**峰值 / 波动** + 开关状态 ✓
 
-    :param grab: 抓一帧的回调（``() -> ndarray`` ✓ —— 客户端传 ``bot.grab`` ✓）
+    判据（2026-10-16 看着时间线重定 ✓ —— 别再猜 ✗）::
+
+        关着   平的一条线 —— 只有图标顶上那道**静态绿弧**，不动 ✓
+                实测：整整 100 秒 min = max = 96（平得像地板 ✓）
+        开着   **在脉动** —— 绿光晕一亮一暗，约 2 秒一个来回 ✓
+                实测：145 → 91 → 4 → 90 → 145 …（亮的时候能到 300~500 ✓）
+
+    => ``on = (波动 >= spread_threshold) 或 (峰值 >= peak_threshold)`` ✓
+
+    .. important::
+       两个坑都踩过 ✗：
+
+       * **只采一帧** —— 撞上脉动谷底（4 px）就把"开着"读成"关着" ✓
+       * **只比峰值** —— 关着时的静态绿弧本来就有 ~96 px ✓，
+         老阈值 60 于是把"关着"读成"开着" ✗（今天就是它报的错 ✓）
+
+    :param grab: 抓一帧的回调（``() -> ndarray`` ✓）
     :param boxes: 装备图标的屏幕矩形列表（``settings.装备图标位置`` ✓）
-    :param threshold: 峰值 > 它就判"开着" ✓（实测取 60 ✓）
-
-    返回 ``[{"box","peak","on","key"}, ...]``，顺序和 ``boxes`` 一一对应 ✓
+    :return: ``[{"box","peak","low","spread","on","key"}, ...]``（顺序和 boxes 一致 ✓）
     """
     boxes = list(boxes)
     keys = list(keys)
     peak = [0] * len(boxes)
+    low = [1 << 30] * len(boxes)
     t0 = time.time()
     got = 0
     while got == 0 or (time.time() - t0) < seconds:
         m = green_mask(grab())
         for i, (x1, y1, x2, y2) in enumerate(boxes):
-            peak[i] = max(peak[i], int(m[y1:y2, x1:x2].sum()))
+            n = int(m[y1:y2, x1:x2].sum())
+            peak[i] = max(peak[i], n)
+            low[i] = min(low[i], n)
         got += 1
         time.sleep(frame_interval)
-    return [{"box": b, "peak": peak[i], "on": peak[i] > threshold,
-             "key": keys[i] if i < len(keys) else "?"}
-            for i, b in enumerate(boxes)]
+    out = []
+    for i, b in enumerate(boxes):
+        spread = peak[i] - low[i]
+        out.append({"box": b, "peak": peak[i], "low": low[i], "spread": spread,
+                    "on": spread >= spread_threshold or peak[i] >= peak_threshold,
+                    "key": keys[i] if i < len(keys) else "?"})
+    return out

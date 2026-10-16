@@ -489,6 +489,66 @@ def drop_topmost(hwnd: int) -> None:
         raise WindowError(f"SetWindowPos 失败: {ctypes.get_last_error()}")
 
 
+def ensure_foreground(hwnd: int) -> bool:
+    """确保 ``hwnd`` **真的拿到了前台焦点**（返回成功与否 ✓）
+
+    .. important::
+       ``raise_window(activate=True)`` 只发 SetWindowPos —— 在"别的进程当前占着前台"
+       的时候，Windows 会**默默拒绝**这次激活 ✗（不报错 ✓ 最难查的那种）：
+       实测：面板里点按钮 → 按键确实发出去了（日志 ✓ shift+f ✓），
+       游戏一点反应没有 ✗ —— 因为 **HID 是真键盘，只会送到前台窗口** ✓
+
+    这里三重保险 ✓：
+
+        1 先看是不是已经是前台 —— 是就直接过 ✓
+        2 ``AttachThreadInput`` 把我们的线程挂到当前前台线程上，再
+          ``SetForegroundWindow``（挂在一起后系统就认"同一个输入队列" ✓）
+        3 再不行：亮一下 ALT 键（老牌 trick —— 让系统认这是一次"用户输入" ✓）
+    """
+    if sys.platform != "win32":
+        return False
+
+    u32 = _user32
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    u32.SetForegroundWindow.restype = wintypes.BOOL
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+
+    def front() -> int:
+        return int(u32.GetForegroundWindow() or 0)
+
+    if front() == int(hwnd):
+        return True
+
+    # ① 普通激活
+    u32.SetForegroundWindow(wintypes.HWND(hwnd))
+    if front() == int(hwnd):
+        return True
+
+    # ② AttachThreadInput 之后再激活
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    fg = front()
+    tid_fg = int(u32.GetWindowThreadProcessId(wintypes.HWND(fg), None)) if fg else 0
+    tid_me = int(kernel32.GetCurrentThreadId())
+    attached = False
+    ok = False
+    try:
+        if fg and tid_fg and tid_fg != tid_me:
+            attached = bool(u32.AttachThreadInput(tid_fg, tid_me, True))
+        u32.SetForegroundWindow(wintypes.HWND(hwnd))
+        ok = front() == int(hwnd)
+        if not ok:
+            # ③ ALT 一按一放（0x12 = VK_MENU；0 = 按下，2 = 弹起）
+            u32.keybd_event(0x12, 0, 0, 0)
+            u32.keybd_event(0x12, 0, 2, 0)
+            u32.SetForegroundWindow(wintypes.HWND(hwnd))
+            ok = front() == int(hwnd)
+    finally:
+        if attached:
+            u32.AttachThreadInput(tid_fg, tid_me, False)
+    return ok
+
+
 @contextmanager
 def input_focus(hwnd: int, *, activate: bool = False) -> Iterator[None]:
     """临时把窗口提到最前，离开时撤销。

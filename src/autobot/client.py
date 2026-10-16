@@ -159,7 +159,15 @@ class BotClient:
            的兜底（AttachThreadInput / ALT trick ✓）
         """
         with input_focus(self.client.hwnd, activate=True):
-            if not ensure_foreground(self.client.hwnd):
+            # 激活是**异步**的 ✗ —— 立刻查会误报"没拿到焦点"（实测天天误报 ✓）
+            # 隔 0.3 秒重查 2 次，真拿不到才喊 ✓
+            ok = ensure_foreground(self.client.hwnd)
+            for _ in range(2):
+                if ok:
+                    break
+                time.sleep(0.3)
+                ok = ensure_foreground(self.client.hwnd)
+            if not ok:
                 self.say("⚠️ 游戏窗口没拿到前台焦点 —— 按键可能送不进去 ✗")
             yield
 
@@ -292,18 +300,76 @@ class BotClient:
         self.press([key], what="重扫扫描器")
         return True
 
+    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 2.5) -> bool:
+        """菜单已弹出 -> **OCR 读文字**挑一项点掉 ✓（菜单模板退休 ✗ 治"模板过期" ✓）
+
+        :param x, y: 刚才右键的点（画面坐标 ✓）—— 菜单就在它附近 ✓
+        :param pick: ``"warp_default"`` = 最上面那个「跃迁至…」（= 默认距离 ✓ 刷怪用）
+                     ``"warp_0m"``      = 「跃迁至0…」（跑路/安全点用 ✓）
+        :return: 点到了没有 ✓
+
+        同一行的文字块先归并（OCR 有时把「跃迁至」和「60 km 内」拆成两块 ✗），
+        然后在**跃迁项**里按规则挑一行 ✓ —— 位置无所谓，认的是文字 ✓
+        """
+        from .actions import right_click_row  # noqa: F401  （只为了说明关系 ✓）
+        from .human import human_click, human_move_to
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            view = grab_frame(self.client, settle=0.2)
+            h, w = view.image.shape[:2]
+            rx0, ry0 = max(0, x - 12), max(0, y - 44)
+            rx1, ry1 = min(w, x + 470), min(h, y + 390)
+            items = self.ocr.read(view.image, region=(rx0, ry0, rx1, ry1))
+            rows: list[list] = []
+            for t, _s, b in items:
+                by1 = ry0 + b[1]
+                placed = False
+                for row in rows:
+                    if abs(row[0][0] - by1) <= 12:        # 同一行（y 相近 ✓）
+                        row.append((by1, t, b))
+                        placed = True
+                        break
+                if not placed:
+                    rows.append([(by1, t, b)])
+            cands = []
+            for row in rows:
+                row.sort(key=lambda c: c[2][0])           # 行内按 x ✓
+                flat = "".join(c[1] for c in row).replace(" ", "").replace("　", "")
+                if not flat.startswith("跃迁至"):
+                    continue
+                if pick == "warp_0m" and not flat.startswith("跃迁至0"):
+                    continue                                # 默认距离项不是 0 ✓
+                if flat.rstrip("….") == "跃迁至":
+                    continue                                # 子菜单父项不算 ✗
+                y_top = min(c[0] for c in row)
+                x_left = min(rx0 + c[2][0] for c in row)
+                x_right = max(rx0 + c[2][2] for c in row)
+                y_mid = ry0 + (min(c[2][1] for c in row) + max(c[2][3] for c in row)) // 2
+                cands.append((y_top, flat, x_left, x_right, y_mid))
+            if cands:
+                cands.sort(key=lambda c: c[0])             # 最上面的 = 默认距离项 ✓
+                _t, flat, xl, xr, ymid = cands[0]
+                human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
+                              tolerance=5, rng=self.rng)
+                human_click(self.km(), rng=self.rng)
+                time.sleep(self.rng.uniform(0.35, 0.85))
+                self.say(f"  菜单点中：{flat!r} ✓")
+                return True
+            time.sleep(0.15)
+        return False
+
     def warp_to_anomaly(self, rec_or_row) -> bool:
-        """点那一行（选中）-> 右键 -> **跃迁至 默认距离**（游戏里设的 60 km ✓）
+        """点那一行（选中）-> 右键 -> **按文字点「跃迁至…」**（= 你设的默认距离 60 km ✓）
 
         动手前先核对"这个点真的能送到游戏"（``is_clickable`` ✓）——
         被别的窗口挡住时点击会**静默失效** ✗（实测踩过 ✓）
 
         .. note::
-           用的菜单项 = ``settings.跃迁菜单模板``（默认 = 你设的 60 km 那一项 ✓）；
-           跑路/安全点走的是 ``escape()`` 里的 **0 m 内** ✗（两回事 ✓）
+           菜单项**读文字挑**（不靠模板 ✗ —— 治"模板过期"的老毛病 ✓）；
+           跑路/安全点要的是「跃迁至 0 m 内」✗（走 ``pick="warp_0m"`` ✓）
         """
         row = rec_or_row if isinstance(rec_or_row, ScanRow) else self.row_box(rec_or_row)
-        tpl = str(getattr(self.settings, "跃迁菜单模板", "") or MENU_WARP_DEFAULT)
         with self.focus():
             time.sleep(0.35)
             cx = (row.x1 + row.x2) // 2
@@ -313,8 +379,10 @@ class BotClient:
             self.say("单击目标那一行（选中 ✓）…")
             click_row(self.client, self.km(), row, rng=self.rng)
             human_pause(self.rng, (0.25, 0.5))
-            self.say("右键 -> 跃迁至默认距离…")
-            return warp_to_row(self.client, self.km(), self.matcher, row, template=tpl)
+            self.say("右键 -> 找「跃迁至…」（默认距离 ✓）…")
+            from .actions import right_click_row
+            right_click_row(self.client, self.km(), row, rng=self.rng)
+            return self.click_menu_text(x=cx, y=cy, pick="warp_default")
 
     def escape(self, *, no_escape: bool = False) -> bool:
         """应急：**收无人机 -> 跑路** ✓

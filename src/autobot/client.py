@@ -455,8 +455,13 @@ class BotClient:
                    if c not in wins]
         self.say(f"窗口 {len(got)}/7：" + "、".join(got))
         if missing:
-            self.say(f"⚠️ 没认到：{'、'.join(missing)}"
-                     f"（关着？被压住？—— 总览一次只显示一页，少一个是正常的 ✓）")
+            pages = {"刷怪(总览)", "友军(总览)"}
+            if set(missing) <= pages and (pages & set(got)):
+                self.say(f"   （没认到 {'、'.join(missing)} —— 那是**同一扇总览窗**的另一页，"
+                         f"一次只显示一页，很正常 ✓）")
+            else:
+                self.say(f"⚠️ 没认到：{'、'.join(missing)}"
+                         f"（关着？被压住？布局变了要重跑训练 ✓）")
 
         rows = self.read_anomalies()
         keepers = sorted((r for r in rows if r["keep"]),

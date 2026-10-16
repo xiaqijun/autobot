@@ -128,13 +128,8 @@ def find_boxes(img) -> list:
     return out
 
 
-def name_boxes(items, boxes) -> dict:
-    """用 OCR 锚点给框命名 -> ``{类名: 框}``（一个框一个类，一类只认一次 ✓）
-
-    .. important::
-       匹配用**"离最近的框"**（≤30px），不是"锚点在框内" ✗ —— 实测"本地"
-       窗口的标签行（本地/军团）画在**边框外面**一点点，用"框内"判会漏掉它 ✗
-    """
+def _match(items, boxes) -> dict:
+    """在给定的一批 OCR 结果里找锚点 -> ``{类名: 框}``"""
     named: dict = {}
     for kw, cls in ANCHORS:
         if cls in named:
@@ -146,13 +141,37 @@ def name_boxes(items, boxes) -> dict:
             best, bd = None, None
             for box in boxes:
                 x1, y1, x2, y2 = box
-                d = max(max(0, max(x1, cx) - min(x2, cx)),     # 点到矩形的距离
+                d = max(max(0, max(x1, cx) - min(x2, cx)),      # 点到矩形的距离
                         max(0, max(y1, cy) - min(y2, cy)))
                 if bd is None or d < bd:
                     best, bd = box, d
             if best is not None and bd is not None and bd <= 30:
                 named[cls] = best
                 break
+    return named
+
+
+def name_boxes(ocr: OcrClient, img, boxes) -> dict:
+    """给框命名 —— **两道尝试** ✓
+
+    .. important::
+       实测踩过的坑 ✗：全图 OCR **读不到**「本地军团」（那行字又小又暗 ✓），
+       但**把那一列裁出来单独 OCR，[1.00] 清清楚楚** ✓✓✓
+
+       所以：全图找不到的类 -> **只把那个框的上沿切出来再 OCR 一遍** ✓
+      （窗口的标签行就在框的上沿 ✓）
+    """
+    boxes = list(boxes)
+    named = _match(ocr.read(img), boxes)
+    for box in boxes:
+        if box in named.values():
+            continue
+        x1, y1, x2, y2 = box
+        region = (x1, y1, x2, min(y2, y1 + 70))          # 上沿一条
+        items = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
+                 for t, s, b in ocr.read(img, region=region)]
+        for cls, b in _match(items, [box]).items():
+            named.setdefault(cls, b)
     return named
 
 
@@ -180,7 +199,7 @@ def process(ocr: OcrClient, path: Path, *, draw: bool = False) -> tuple:
     cands = find_boxes(img)
     good = [b for b, r in cands if r >= RATIO_MIN]
     junk = [(b, r) for b, r in cands if r < RATIO_MIN]
-    named = name_boxes(ocr.read(img), good)
+    named = name_boxes(ocr, img, good)
 
     reasons = []
     if len(good) != WANTED:

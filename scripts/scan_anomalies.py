@@ -91,6 +91,42 @@ def parse_rows(rows: list) -> list:
     return out
 
 
+STATES = ("废弃", "荒废", "隐秘", "隐蔽", "遗弃", "失控", "坍缩")
+"""异常名的**状态前缀**（扫描器里实测出现过的 ✓）。"""
+
+TYPES = ("古斯塔斯老巢", "古斯塔斯避难所", "古斯塔斯圣坛", "古斯塔斯前线基地",
+         "古斯塔斯监狱", "无人机小队", "无人机群", "艾克诺岩")
+"""**类型**（长的排前面 ✓ —— 匹配"古斯塔斯老巢"要在"古斯塔斯"之前试 ✓）。"""
+
+
+def classify(name: str) -> dict:
+    """把一个异常名拆开 ✓
+
+        废弃的古斯塔斯老巢（难度8）
+            -> {"状态": "废弃", "类型": "古斯塔斯老巢", "难度": 8, "备注": ""}
+
+    认不出来的部分留在"备注"里 ✓（不丢信息 ✗）。
+    """
+    s = name.replace("（", "(").replace("）", ")")
+    m = re.search(r"难度\s*(\d+)", s)
+    lvl = int(m.group(1)) if m else None
+    s = re.sub(r"\(?\s*难度\s*\d+\s*\)?", "", s).strip()
+    state = next((x for x in STATES if s.startswith(x)), "")
+    if state:
+        s = s[len(state):]
+    typ = next((x for x in TYPES if x in s), "")
+    rest = s.replace(typ, "") if typ else s
+    return {"状态": state, "类型": typ, "难度": lvl, "备注": rest}
+
+
+def is_keep(c: dict) -> bool:
+    """**要留的只有一种：废弃的古斯塔斯老巢** ✓（难度不限 ✓）
+
+    用户："保留废弃老巢，其他的不保留"
+    """
+    return c["状态"] == "废弃" and c["类型"] == "古斯塔斯老巢"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="OCR 读扫描器异常列表")
     ap.add_argument("--keep", default="", help="只列出名字里含它的（如 废弃的古斯塔斯老巢）")
@@ -139,14 +175,25 @@ def main() -> int:
     else:
         print(f"扫描器区域 ({x1},{y1})-({x2},{y2})   读到 {len(rows)} 条")
         print()
+        n_keep = 0
         for r in rows:
-            mark = "★" if (args.keep and args.keep in r["名字"]) else " "
-            print(f"  {mark} {r['距离']:<10} {r['ID']:<8} {r['名字']:<24} {r['信号']}")
+            c = classify(r["名字"])
+            keep = is_keep(c)
+            n_keep += 1 if keep else 0
+            mark = "★留" if keep else "    "
+            lv = f"难度{c['难度']}" if c["难度"] else "—"
+            note = f"  [{c['备注']}]" if c["备注"] else ""
+            print(f"  {mark} {r['距离']:<10} {c['状态']:<4} {c['类型']:<14} {lv:<7} "
+                  f"{r['ID']:<8}{note}")
+        print()
+        print(f"  **要留的（废弃的古斯塔斯老巢）：{n_keep} 条**")
+        for r in rows:
+            c = classify(r["名字"])
+            if is_keep(c):
+                print(f"      {r['距离']:<10} {r['ID']:<8} {r['名字']}")
         if args.keep:
-            print()
-            print(f"  含「{args.keep}」的：{len(keep)} 条")
-            for r in keep:
-                print(f"      {r['距离']:<10} {r['名字']}")
+            hit = [r for r in rows if args.keep in r["名字"]]
+            print(f"  （另：名字含「{args.keep}」的 {len(hit)} 条）")
 
     if args.save:
         import cv2

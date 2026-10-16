@@ -27,8 +27,8 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 YOLO_DIR = _HERE.parent.parent / "ui_profiles" / "yolo"
 
-CLASSES = ["scanner", "overview", "local", "warpwin"]
-"""1 扫描器 / 2 总览 / 3 本地(Local) / 4 跃迁窗口。"""
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly"]
+"""1 扫描器 / 2 跃迁窗口 / 3 本地(Local) / 4 刷怪(总览) / 5 友军(总览)。"""
 
 VAL_EVERY = 5
 """每 5 张抽 1 张当验证集。"""
@@ -47,8 +47,15 @@ def build_dataset() -> Path:
         (dst / "images" / split).mkdir(parents=True, exist_ok=True)
         (dst / "labels" / split).mkdir(parents=True, exist_ok=True)
     n_train = n_val = 0
+    val_idx = set(range(VAL_EVERY - 1, len(imgs), VAL_EVERY))
+    if not val_idx and len(imgs) > 1:
+        # 图少的时候上面一条会**一张都抽不出来** ✗ -> ultralytics 直接报错
+        # （"Error loading data from .../images/val"）。至少留 1 张给验证。
+        val_idx = {len(imgs) - 1}
+    if len(imgs) == 1:
+        val_idx = {0}                    # 只有一张：训练/验证都用它（只为跑通）
     for i, p in enumerate(imgs):
-        split = "val" if (i % VAL_EVERY == VAL_EVERY - 1) else "train"
+        split = "val" if i in val_idx else "train"
         shutil.copy2(p, dst / "images" / split / p.name)
         lp = src_lab / f"{p.stem}.txt"
         if lp.exists():                      # 没标的当负样本（教它"这儿没有窗口"✓）

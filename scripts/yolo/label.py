@@ -40,9 +40,9 @@ ROOT = _HERE.parent.parent
 IMAGES = ROOT / "ui_profiles" / "yolo" / "images"
 LABELS = ROOT / "ui_profiles" / "yolo" / "labels"
 
-CLASSES = ["scanner", "overview", "local", "warpwin"]
-CLASS_CN = ["扫描器", "总览", "本地(Local)", "跃迁窗口"]
-COLORS = [(0, 200, 255), (80, 220, 80), (255, 160, 60), (230, 90, 230)]
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly"]
+CLASS_CN = ["扫描器", "跃迁窗口", "本地(Local)", "刷怪(总览)", "友军(总览)"]
+COLORS = [(0, 200, 255), (80, 220, 80), (255, 160, 60), (230, 90, 230), (60, 200, 255)]
 
 WIN = "yolo_label"
 MAX_W, MAX_H = 1720, 860
@@ -174,7 +174,7 @@ def main() -> int:
     LABELS.mkdir(parents=True, exist_ok=True)
 
     print(f"共 {len(files)} 张，已标的：{len(list(LABELS.glob('*.txt')))} 张")
-    print("  1 扫描器   2 总览   3 本地(Local)   4 跃迁窗口")
+    print("  1 扫描器   2 跃迁窗口   3 本地(Local)   4 刷怪(总览)   5 友军(总览)")
     print("  拖 = 画框 · 点 = 选中 · D = 删 · C = 抄上一张 · S = 存 · N/P = 翻页 · Q = 退")
 
     cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
@@ -187,7 +187,7 @@ def main() -> int:
         if k in (ord("q"), 27):
             save()
             break
-        if k in (ord("1"), ord("2"), ord("3"), ord("4")):
+        if k in (ord("1"), ord("2"), ord("3"), ord("4"), ord("5")):
             c = k - ord("1")
             if S["sel"] >= 0:
                 S["boxes"][S["sel"]][0] = c

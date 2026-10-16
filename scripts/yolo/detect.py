@@ -41,9 +41,9 @@ from autobot.window import find_eve_clients, restore_window  # noqa: E402
 
 YOLO_DIR = _HERE.parent.parent / "ui_profiles" / "yolo"
 
-CLASSES = ["scanner", "overview", "local", "warpwin"]
-CLASS_CN = {"scanner": "扫描器", "overview": "总览", "local": "本地(Local)",
-            "warpwin": "跃迁窗口"}
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly"]
+CLASS_CN = {"scanner": "扫描器", "warpwin": "跃迁窗口", "local": "本地(Local)",
+            "spawn": "刷怪(总览)", "friendly": "友军(总览)"}
 
 
 def latest_model() -> Path | None:

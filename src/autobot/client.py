@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, window_detect
-from .actions import grab_frame, warp_to_row
+from .actions import MENU_WARP_0M, MENU_WARP_DEFAULT, grab_frame, warp_to_row
 from .human import human_pause
 from .jdkey import JDKeyDevice
 from .roster import click_row
@@ -293,12 +293,17 @@ class BotClient:
         return True
 
     def warp_to_anomaly(self, rec_or_row) -> bool:
-        """点那一行（选中）-> 右键 -> 跃迁至 0 m 内 ✓（没点到 = ``False`` ✗）
+        """点那一行（选中）-> 右键 -> **跃迁至 默认距离**（游戏里设的 60 km ✓）
 
         动手前先核对"这个点真的能送到游戏"（``is_clickable`` ✓）——
         被别的窗口挡住时点击会**静默失效** ✗（实测踩过 ✓）
+
+        .. note::
+           用的菜单项 = ``settings.跃迁菜单模板``（默认 = 你设的 60 km 那一项 ✓）；
+           跑路/安全点走的是 ``escape()`` 里的 **0 m 内** ✗（两回事 ✓）
         """
         row = rec_or_row if isinstance(rec_or_row, ScanRow) else self.row_box(rec_or_row)
+        tpl = str(getattr(self.settings, "跃迁菜单模板", "") or MENU_WARP_DEFAULT)
         with self.focus():
             time.sleep(0.35)
             cx = (row.x1 + row.x2) // 2
@@ -308,8 +313,8 @@ class BotClient:
             self.say("单击目标那一行（选中 ✓）…")
             click_row(self.client, self.km(), row, rng=self.rng)
             human_pause(self.rng, (0.25, 0.5))
-            self.say("右键 -> 跃迁至 0 m 内…")
-            return warp_to_row(self.client, self.km(), self.matcher, row)
+            self.say("右键 -> 跃迁至默认距离…")
+            return warp_to_row(self.client, self.km(), self.matcher, row, template=tpl)
 
     def escape(self, *, no_escape: bool = False) -> bool:
         """应急：**收无人机 -> 跑路** ✓

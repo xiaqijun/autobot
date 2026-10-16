@@ -59,7 +59,17 @@ MENU_CLEAR_OTHERS = "menu_clear_others.png"
 """右键菜单里的「清除其他结果」。"""
 
 MENU_WARP_0M = "menu_warp_0m.png"
-"""右键菜单里的「跃迁至 0 m 内」。"""
+"""右键菜单里的「跃迁至 0 m 内」—— **跑路/安全点用** ✓"""
+
+MENU_WARP_DEFAULT = "menu_warp_60km.png"
+"""右键菜单里**自带默认距离**的那一项（现在 = 「跃迁至 60 km 内」✓）
+
+用户设了默认跃迁距离（60 km ✓），菜单第一项就变成它 ✓（刷怪跃迁用这个 ✓）。
+
+.. important::
+   **这一段文字跟着"默认距离"走** ✗ —— 你在游戏里把默认距离改成别的，
+   这一项的文字就变了 ✗，模板要**重新抠一张**（右键一行 -> 读菜单 -> 抠 ✓）
+"""
 
 
 def grab_frame(client: EveClient, *, settle: float = 0.45) -> FrameView:
@@ -202,10 +212,15 @@ def warp_to_row(
     row: ScanRow,
     *,
     timeout: float = 2.5,
+    template: str = MENU_WARP_0M,
 ) -> bool:
-    """右键某一行 -> 点「跃迁至 0 m 内」。返回是否成功。"""
+    """右键某一行 -> 点「跃迁至 …」那一项。返回是否成功。
+
+    :param template: 点哪一项 —— 默认 **0 m 内**（跑路/安全点 ✓）；
+        刷怪跃迁用 :data:`MENU_WARP_DEFAULT`（= 游戏里设的默认距离 ✓）
+    """
     right_click_row(client, km, row)
-    return click_menu_item(client, km, matcher, MENU_WARP_0M, timeout=timeout)
+    return click_menu_item(client, km, matcher, template, timeout=timeout)
 
 
 def scroll_list(

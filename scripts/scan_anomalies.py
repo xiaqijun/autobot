@@ -74,8 +74,9 @@ def parse_rows(rows: list) -> list:
     """把"文字行"解析成异常条目 ✓"""
     out = []
     for row in rows:
-        rec = {"距离": "", "ID": "", "名字": "", "信号": "", "y": row[0][2][1]}
-        for text, _score, _box in row:
+        rec = {"距离": "", "ID": "", "名字": "", "信号": "", "y": row[0][2][1],
+               "名字框": None}
+        for text, _score, box in row:
             t = text.strip()
             flat = t.replace(" ", "")
             if not rec["距离"] and DIST_RE.match(flat):
@@ -84,6 +85,10 @@ def parse_rows(rows: list) -> list:
                 rec["ID"] = t
             elif CJK_RE.search(t):
                 rec["名字"] += t                      # 名字可能被切成两段 ✓
+                b = rec["名字框"]                       # 名字文字的并集框 ✓
+                rec["名字框"] = ([min(b[0], box[0]), min(b[1], box[1]),
+                                  max(b[2], box[2]), max(b[3], box[3])]
+                                 if b else list(box))
             else:
                 rec["信号"] += t
         if rec["名字"] or rec["距离"]:
@@ -148,8 +153,11 @@ def distance_au(text: str) -> float:
     return n / 1.496e11                        # 米
 
 
-def read_list(client=None, *, img=None, box=None) -> list:
-    """给别的脚本用的入口：读扫描器 -> ``[{距离,ID,名字,信号,状态,类型,难度,keep}, ...]``
+def read_list(client=None, *, img=None, box=None, ocr=None) -> list:
+    """给别的脚本用的入口：读扫描器 -> ``[{距离,ID,名字,信号,状态,类型,难度,keep,名字框}, ...]``
+
+    :param ocr: 已经在跑的 :class:`~rapid_read.OcrClient` ✓ —— **主循环传它进来复用**
+        （模型只加载一次 ✓；不给就临时起一个、读完关掉 ✓ 每次要重载好几秒 ✗）
 
     .. important::
        **一帧只抓一次** ✗ —— 实测"抓帧 -> YOLO -> 再抓帧"= 访问违例 ✓
@@ -173,12 +181,15 @@ def read_list(client=None, *, img=None, box=None) -> list:
             return []
         box = wins["scanner"]
     x1, y1 = box[0], box[1]
-    ocr = OcrClient()
+    own = ocr is None
+    if own:
+        ocr = OcrClient()
     try:
         items = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
                  for t, s, b in ocr.read(img, region=box)]
     finally:
-        ocr.close()
+        if own:
+            ocr.close()
 
     out = []
     for r in parse_rows(group_rows(items)):

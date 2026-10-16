@@ -88,8 +88,47 @@ def press_keys(km: JDKeyDevice, keys, *, rng: random.Random | None = None,
 
 def open_defense(km: JDKeyDevice, *, rng: random.Random | None = None,
                  keys=DEFENSE, dry: bool = False) -> None:
-    """**开防御装备** —— 给别的流程调用（跃迁途中调用 ✓）"""
+    """**开防御装备** —— 给别的流程调用（跃迁途中调用 ✓）
+
+    .. note::
+       **不带状态检查** ✗ —— 新流程请用 :func:`open_defense_checked` ✓
+    """
     press_keys(km, keys, rng=rng, dry=dry)
+
+
+def ensure_checked(client, km: JDKeyDevice, keys, *, rng: random.Random | None = None,
+                   dry: bool = False) -> list:
+    """**先看状态再按** ✓ —— 已经开着的**跳过** ✗（不然 toggle 反而把它关掉 ✓）
+
+    这是刷怪主循环里唯一安全的开装备方式 ✓：
+
+        开着  ->  跳过（不按 ✓）
+        关着  ->  按 ✓
+        （位置表里没有的键 -> 认不出状态 -> 照按 ✓）
+
+    返回真正（会）按下去的键 ✓
+    """
+    keys = [k.strip() for k in keys if k.strip()]
+    try:
+        st = sample_status(client)
+        on = {d["key"] for d in st if d["on"]}
+    except Exception as exc:                    # 读状态失败 -> 宁可不动 ✗
+        print(f"  ⚠️ 读装备状态失败（{exc}）—— 一个都不按 ✗")
+        return []
+    for k in keys:
+        if k in on:
+            print(f"  ⏭️  {k} 已经开着 —— 跳过（防 toggle 误关 ✓）")
+    todo = [k for k in keys if k not in on]
+    if not todo:
+        print("  （要开的都开着呢 ✓）")
+    press_keys(km, todo, rng=rng, dry=dry)
+    return todo
+
+
+def open_defense_checked(client, km: JDKeyDevice, *, rng: random.Random | None = None,
+                         keys=DEFENSE, dry: bool = False) -> list:
+    """**防御装备提前开**（带状态保护 ✓）—— 跃迁途中调用这个 ✓"""
+    return ensure_checked(client, km, keys, rng=rng, dry=dry)
 
 
 HUD_REGION = (900, 850, 1420, 1032)
@@ -184,6 +223,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只念，不真按")
     ap.add_argument("--status", action="store_true",
                     help="**只看不动** —— 读出每个装备图标的位置和开关状态 ✓")
+    ap.add_argument("--no-check", action="store_true",
+                    help="不看状态直接按 ✗（默认是**先看状态**，已经开着的不按 ✓）")
     ap.add_argument("--wait-ok", action="store_true", help="按之前先等你回车")
     args = ap.parse_args()
 
@@ -231,9 +272,13 @@ def main() -> int:
         input("  摆好之后按回车开装备… ")
     rng = random.Random()
     km = JDKeyDevice()
-    with input_focus(client.hwnd):        # 按键要送到游戏窗口 ✓
+    with input_focus(client.hwnd, activate=True):    # 按键要送到游戏窗口 ✓
         time.sleep(0.35)
-        press_keys(km, keys, rng=rng)
+        if args.no_check:
+            press_keys(km, keys, rng=rng)
+        else:
+            # **先看状态**：已经开着的跳过 ✓（不然 toggle 把它关掉 ✓）
+            ensure_checked(client, km, keys, rng=rng)
     print("装备开好了 ✓")
     return 0
 

@@ -198,7 +198,23 @@ def detect_windows(img=None, *, fresh: bool = False, timeout: float = 90.0,
         img = grab_frame(client).image
     if _SERVER is None:
         _SERVER = _WindowServer()
-    return _SERVER.detect(img, timeout=timeout)
+    try:
+        return _SERVER.detect(img, timeout=timeout)
+    except RuntimeError:
+        # 常驻进程万一不灵 ✗ -> 退回"一次性子进程"的老路 ✓（慢但稳 ✓）
+        return _detect_once()
+
+
+def _detect_once() -> dict:
+    """一次性子进程找窗（老路子 ✓ —— 常驻失败时的兜底 ✓）"""
+    r = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--json"],
+        capture_output=True, text=True, encoding="utf-8", timeout=240.0,
+    )
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip().splitlines()
+        raise RuntimeError("窗口检测失败：" + (tail[-1] if tail else f"exit={r.returncode}"))
+    return json.loads(r.stdout.strip().splitlines()[-1])
 
 
 def _serve() -> int:

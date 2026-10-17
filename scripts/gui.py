@@ -332,6 +332,8 @@ class Panel:
         threading.Thread(target=work, daemon=True).start()
 
     def stop_all(self) -> None:
+        if self.stop_event.is_set():
+            return                       # 连按「停」不刷屏 ✓（实测连点会刷满日志 ✗）
         self.stop_event.set()
         if self.monitor_on:
             self.monitor_on = False

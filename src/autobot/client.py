@@ -412,12 +412,29 @@ class BotClient:
         self.press([key], what="重扫扫描器")
         return True
 
+    def close_menu_safe(self) -> None:
+        """关掉可能弹着的菜单 —— **绝不用 Esc** ✗✗
+
+        EVE 里按 Esc：有菜单 -> 关菜单 ✓；**没菜单 -> 弹出系统设置菜单** ✗✗✗
+        （实测证据：23:31 一次"好心"的 Esc 之后，后面每次右键全被系统菜单吸走 ✗
+        —— 连续三次"读不到跃迁项"就是这么来的 ✓）。
+        改用**点一下空白太空**（左键 ✓ 无害 ✓ 还会顺带取消选中 ✓）。
+        空白点放哪在 ``settings.空白点`` ✓（布局动了自己改 ✓）
+        """
+        x, y = getattr(self.settings, "空白点", (1150, 200))
+        from .human import human_click, human_move_to
+
+        human_move_to(self.km(), *self.client.to_screen(int(x), int(y)),
+                      tolerance=8, rng=self.rng)
+        human_click(self.km(), rng=self.rng)
+        human_pause(self.rng, (0.2, 0.4))
+
     def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 4.0) -> bool:
         """菜单已弹出 -> **OCR 读文字**挑一项点掉 ✓（菜单模板退休 ✗ 治"模板过期" ✓）
 
         :param x, y: 刚才右键的点（画面坐标 ✓）—— 菜单就在它附近 ✓
-        :param pick: ``"warp_default"`` = 带距离的「跃迁至…」里**最上面**那个（= 默认距离 ✓
-                     刷怪用；**0 m 那种不算** ✗）；``"warp_0m"`` = 「跃迁至0…」（跑路/安全点 ✓）
+        :param pick: ``"warp_default"`` = 距离**正好等于** ``settings.默认跃迁距离_km`` 的那项
+                     （刷怪 ✓，没有就报警 ✗ 绝不乱点）；``"warp_0m"`` = 「跃迁至0m内」（跑路/安全点 ✓）
         :return: 点到了没有 ✓
 
         .. important::
@@ -470,6 +487,9 @@ class BotClient:
                         break
                 if not placed:
                     rows.append([(by1, t, b)])
+            # 目标距离（km）：刷怪 = 默认跃迁距离（60 ✓）；跑路 = 0 ✓
+            want_km = 0.0 if pick == "warp_0m" else float(
+                getattr(self.settings, "默认跃迁距离_km", 60.0))
             cands = []
             parent = None
             for row in rows:
@@ -477,28 +497,30 @@ class BotClient:
                 flat = "".join(c[1] for c in row).replace(" ", "").replace("　", "")
                 dm = re.search(r"(\d[\d.,]*)\s*(au|km|k|m)", flat, re.I)
                 if dm is None:
-                    # 没有距离的「跃迁至…」= **子菜单父项** ✗（留着备用 ✓）
                     if flat.startswith("跃迁至"):
-                        parent = parent or row
+                        parent = parent or row           # 子菜单父项（没有距离 ✗）
                     continue
-                zero = re.match(r"^0+([.,]0+)?$", dm.group(1)) is not None
-                # 子菜单里的项可能是**光秃秃的距离**（"20 km"/"20 km 内" ✓）——
-                # 只在子菜单打开后才认它，防"接近 0 m"那类项蒙混 ✗
+                # 只认：「跃迁至…」直接项 ✓ / 子菜单里光秃秃的"10km内" ✓；
+                # 别的项（朝向该处 / 清除结果 / 保持距离 xxx ✗）不许混进来 ✗
                 bare = re.fullmatch(r"\d[\d.,]*(au|km|k|m)内?", flat, re.I) is not None
                 if not (flat.startswith("跃迁至") or (tried_submenu and bare)):
                     continue
-                if pick == "warp_0m":
-                    if not (zero and (flat.startswith("跃迁至0") or bare)):
-                        continue                              # 0 m 专用的筛选 ✓
-                elif zero:
-                    continue                                  # 0 m 不是"默认距离项" ✗
+                try:
+                    val = float(dm.group(1).replace(",", ""))
+                except ValueError:
+                    continue
+                km = val / 1000.0 if dm.group(2).lower() == "m" else val
+                if abs(km - want_km) > 0.01:
+                    continue      # **距离不正好相等 = 不点** ✗（防点到 10km 这种 ✗✗）
+                # 互并的行（父项+子菜单第一项同高 ✗）要落在**带数字那块**上 ✓
+                hit = next((bx for t2, _s2, bx in row if re.search(r"\d", t2)),
+                           row[0][2])
                 y_top = min(c[0] for c in row)
-                x_left = min(rx0 + c[2][0] for c in row)
-                x_right = max(rx0 + c[2][2] for c in row)
-                y_mid = ry0 + (min(c[2][1] for c in row) + max(c[2][3] for c in row)) // 2
-                cands.append((y_top, flat, x_left, x_right, y_mid))
+                cands.append((y_top, flat,
+                              rx0 + hit[0], rx0 + hit[2],
+                              ry0 + (hit[1] + hit[3]) // 2))
             if cands:
-                cands.sort(key=lambda c: c[0])             # 最上面的 = 默认距离项 ✓
+                cands.sort(key=lambda c: c[0])             # 最上面的 ✓
                 self.say("  候选：" + " | ".join(c[1] for c in cands[:4]))
                 _t, flat, xl, xr, ymid = cands[0]
                 human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
@@ -508,21 +530,24 @@ class BotClient:
                 self.say(f"  菜单点中：{flat!r} ✓")
                 return True
             if parent is not None and not tried_submenu:
-                # 实测：异常行的菜单里「跃迁至」是**子菜单**（没有距离 ✗）——
-                # 直接点它船不动 ✗。这里点开它，下一轮从子菜单里挑带距离的项 ✓
+                # 实测：**悬停**「跃迁至▶」就会弹出子菜单 ✓（不用点 ✗；
+                # 点击有时反而把整个菜单点掉了 ✗）
                 tried_submenu = True
                 xl = min(rx0 + c[2][0] for c in parent)
                 xr = max(rx0 + c[2][2] for c in parent)
                 ymid = ry0 + (min(c[2][1] for c in parent)
                               + max(c[2][3] for c in parent)) // 2
-                self.say("  菜单里没有带距离的项 —— 先把「跃迁至▶」点开，从子菜单挑 ✓")
+                self.say("  直项里没有目标距离 —— **悬停**「跃迁至▶」等子菜单 ✓")
                 human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
                               tolerance=5, rng=self.rng)
-                human_click(self.km(), rng=self.rng)
-                time.sleep(0.5)
+                time.sleep(0.6)
                 continue
             time.sleep(0.15)
-        self.say("  菜单里没读到「跃迁…」项 ✗（菜单没弹出来 / 被挡了？）")
+        if pick == "warp_default":
+            self.alarm("菜单里没有和「默认跃迁距离」一致的距离项 ✗ —— "
+                       "先在游戏里：右键 -> 跃迁至 ▶ -> 设置默认距离 ✓")
+        else:
+            self.say("  菜单里没读到「跃迁至0m内」✗（菜单没弹出来 / 被挡了？）")
         return False
 
     def warp_to_anomaly(self, rec_or_row) -> bool:
@@ -550,10 +575,9 @@ class BotClient:
             right_click_row(self.client, self.km(), row, rng=self.rng)
             ok = self.click_menu_text(x=cx, y=cy, pick="warp_default")
             if not ok:
-                # 没读到菜单 ✗ -> Esc 收掉，右键**再来一次** ✓
-                #（实测：菜单偶尔没画出来/没拍到 ✗ 一次就放弃太亏 ✓）
-                self.press(["esc"])
-                human_pause(self.rng, (0.3, 0.6))
+                # 没读到菜单 ✗ -> **点空白**收掉（不是 Esc ✗！！EVE 没菜单时
+                # Esc 会弹系统菜单 ✗ 就是这个坑）-> 右键再来一次 ✓
+                self.close_menu_safe()
                 self.say("再试一次：重开菜单 ✓")
                 right_click_row(self.client, self.km(), row, rng=self.rng)
                 ok = self.click_menu_text(x=cx, y=cy, pick="warp_default")
@@ -628,9 +652,8 @@ class BotClient:
                 self.say("✅ 跃迁指令已发（安全点）")
                 return True
 
-        # 没点到 -> 按一下 Esc 关掉可能弹出来的菜单 ✓ -> 读友军窗挑最近的建筑
-        self.press(["esc"])
-        human_pause(self.rng, (0.3, 0.6))
+        # 没点到 -> **点空白**关菜单（不是 Esc ✗！）-> 读友军窗挑最近的建筑
+        self.close_menu_safe()
         with self.focus():
             self.say("跑路②：读「友军」窗的文字，挑最近的建筑（星门跳过 ✗）…")
             try:

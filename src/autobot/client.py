@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, window_detect
-from .actions import MENU_WARP_0M, MENU_WARP_DEFAULT, grab_frame, warp_to_row
+from .actions import grab_frame
 from .human import human_pause
 from .jdkey import JDKeyDevice
 from .roster import click_row
@@ -380,8 +380,16 @@ class BotClient:
         while time.monotonic() < deadline:
             view = grab_frame(self.client, settle=0.2)
             h, w = view.image.shape[:2]
-            rx0, ry0 = max(0, x - 12), max(0, y - 44)
-            rx1, ry1 = min(w, x + 470), min(h, y + 390)
+            # 菜单会**翻边** ✓（贴屏幕右边就往左弹、贴下边就往上弹 ✓）——
+            # OCR 区域挑**有地方的那一侧** ✓（友军窗贴在右下角，就靠这个 ✓）
+            if x > w - 520:
+                rx0, rx1 = max(0, x - 470), min(w, x + 12)
+            else:
+                rx0, rx1 = max(0, x - 12), min(w, x + 470)
+            if y > h - 440:
+                ry0, ry1 = max(0, y - 390), min(h, y + 44)
+            else:
+                ry0, ry1 = max(0, y - 44), min(h, y + 390)
             items = self.ocr.read(view.image, region=(rx0, ry0, rx1, ry1))
             rows: list[list] = []
             for t, _s, b in items:
@@ -452,43 +460,55 @@ class BotClient:
         跑路两级（和 ``warp_safe.py`` 一致 ✓）：
 
             ① 「安全点」窗口那一行（位置固定、内容无歧义 ✓）
-            ② 总览里**蓝色底纹**那条（取最上面 = 最近 ✓）
+            ② 「友军」窗里**蓝色底纹**那条（取最上面 = 最近 ✓）
+
+        两级都是：右键那一行 -> **读文字点「跃迁至0m…」** ✓
+        （菜单模板退休 ✗ —— 和刷怪跃迁走**同一条路** ✓ 只有一种方式好验证 ✓）
         """
         self.recall_drones()
         if no_escape:
             self.alarm("不跑路（no_escape）—— 自己判断 ✗")
             return False
 
+        from .actions import right_click_row
+
+        def warp_row(row: ScanRow) -> bool:
+            """右键这一行 -> 读文字点「跃迁至 0 m 内」✓"""
+            cx = (row.x1 + row.x2) // 2
+            cy = (row.top + row.bottom) // 2
+            right_click_row(self.client, self.km(), row, rng=self.rng)
+            return self.click_menu_text(x=cx, y=cy, pick="warp_0m")
+
         with self.focus():
             human_pause(self.rng, (0.2, 0.4))
             self.say("跑路①：试「安全点」窗口那一行…")
             x1, y1, x2, y2 = getattr(self.settings, "安全点行", (263, 530, 455, 549))
             row = ScanRow(index=0, top=y1, bottom=y2, x1=x1, x2=x2)
-            if warp_to_row(self.client, self.km(), self.matcher, row):
+            if warp_row(row):
                 self.say("✅ 跃迁指令已发（安全点）")
                 return True
 
-        # 没点到 -> 按一下 Esc 关掉可能弹出来的菜单 ✓ -> 退到总览那条
+        # 没点到 -> 按一下 Esc 关掉可能弹出来的菜单 ✓ -> 退到蓝条那条
         self.press(["esc"])
         human_pause(self.rng, (0.3, 0.6))
         with self.focus():
-            self.say("跑路②：退到总览，找蓝色底纹那条…")
+            self.say("跑路②：退到友军窗，找蓝色底纹那条…")
             try:
                 rows, (ox1, _oy1, ox2, _oy2) = self.blue_overview()
             except Exception as exc:
-                self.alarm(f"读总览失败（{exc}）—— **手动跳** ✗")
+                self.alarm(f"读友军窗失败（{exc}）—— **手动跳** ✗")
                 return False
             if not rows:
-                self.alarm("总览里没有蓝色底纹的行 —— **手动跳** ✗")
+                self.alarm("友军窗里没有蓝色底纹的行 —— **手动跳** ✗")
                 return False
             a, b, _f = rows[0]
             mid = (a + b) // 2
             row = ScanRow(index=0, top=mid - 11, bottom=mid + 11,
                           x1=ox1 + 20, x2=ox2 - 20)
-            if warp_to_row(self.client, self.km(), self.matcher, row):
-                self.say("✅ 跃迁指令已发（总览蓝条）")
+            if warp_row(row):
+                self.say("✅ 跃迁指令已发（友军窗蓝条）")
                 return True
-            self.alarm("总览那条也没点到 —— **手动跳** ✗")
+            self.alarm("友军窗那条也没点到 —— **手动跳** ✗")
             return False
 
     # ================= 挑目标 / 等（监视）=================

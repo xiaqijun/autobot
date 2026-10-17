@@ -580,15 +580,16 @@ class BotClient:
                 row.sort(key=lambda c: c[2][0])           # 行内按 x ✓
                 flat = "".join(c[1] for c in row).replace(" ", "").replace("　", "")
                 if pick == "orbit":
-                    # 「环绕」直接项 = 没有箭头、没有数字的那行 ✓（带箭头的 = 子菜单 ✗）
+                    # 用户："直接点击环绕就可以" ✓ —— 认「环绕」那行，
+                    # 点它**自己那块**（取最上面的 ✓），子菜单那套不掺和 ✗
                     if "环绕" in flat:
-                        if re.search(r"[>》»►▸→]|\d", flat):
-                            parent = parent or row
-                        else:
-                            y_top = min(c[0] for c in row)
-                            cands.append((y_top, flat,
-                                          rx0 + row[0][2][0], rx0 + row[0][2][2],
-                                          ry0 + (row[0][2][1] + row[0][2][3]) // 2))
+                        y_top = min(c[0] for c in row)
+                        hit_t, hit_b = next(
+                            ((t2, bx) for _y, t2, bx in row if "环绕" in t2),
+                            (flat, row[0][2]))
+                        cands.append((y_top, hit_t,
+                                      rx0 + hit_b[0], rx0 + hit_b[2],
+                                      ry0 + (hit_b[1] + hit_b[3]) // 2))
                     continue
                 # **实测血案** ✗：右键落点是随机的 -> 菜单有时开在偏右 ✗ ->
                 # OCR 区域里混进左侧没被菜单盖住的**扫描器文字** ✗，
@@ -612,17 +613,18 @@ class BotClient:
                 km = val / 1000.0 if unit == "m" else val
                 if abs(km - want_km) > 0.01:
                     continue      # **距离不正好相等 = 不点** ✗（防点到 10km 这种 ✗✗）
-                # 点击要落在**带 km/m 距离那块**上（背景行有时也有数字 ✗）
+                # 点击要落在**带 km/m 距离那块**上（背景行有时也有数字 ✗），
+                # 日志也报**那一块自己的文字**（整行常混着背景字 ✗ 看着乱 ✗）
                 # 注意解包：(by1, 文字, 框) —— y 在最前 ✗
-                hit = (next((bx for _y, t2, bx in row
-                             if re.search(r"\d[\d.,]*\s*(km|m)", t2, re.I)), None)
-                       or next((bx for _y, t2, bx in row
-                                if re.search(r"\d", t2)), None)
-                       or row[0][2])
+                hit_t, hit_b = next(
+                    ((t2, bx) for _y, t2, bx in row
+                     if re.search(r"\d[\d.,]*\s*(km|m)", t2, re.I)),
+                    next(((t2, bx) for _y, t2, bx in row
+                          if re.search(r"\d", t2)), (flat, row[0][2])))
                 y_top = min(c[0] for c in row)
-                cands.append((y_top, flat,
-                              rx0 + hit[0], rx0 + hit[2],
-                              ry0 + (hit[1] + hit[3]) // 2))
+                cands.append((y_top, hit_t,
+                              rx0 + hit_b[0], rx0 + hit_b[2],
+                              ry0 + (hit_b[1] + hit_b[3]) // 2))
             if cands:
                 cands.sort(key=lambda c: c[0])             # 最上面的 ✓
                 self.say("  候选：" + " | ".join(c[1] for c in cands[:4]))
@@ -641,7 +643,7 @@ class BotClient:
                 xr = max(rx0 + c[2][2] for c in parent)
                 ymid = ry0 + (min(c[2][1] for c in parent)
                               + max(c[2][3] for c in parent)) // 2
-                self.say("  直项里没有目标距离 —— **悬停**「跃迁至▶」等子菜单 ✓")
+                self.say("  直项里没有 —— **悬停**带 ▶ 的那一项，等子菜单 ✓")
                 human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
                               tolerance=5, rng=self.rng)
                 time.sleep(0.6)

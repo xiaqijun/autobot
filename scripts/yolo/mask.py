@@ -292,7 +292,7 @@ def main() -> int:
           + (f"，跳过已有 {n_skip} 张" if n_skip else ""))
     if args.draw:
         print(f"图在 {MASKED}")
-    print("下一步：uv run python scripts/yolo/train.py --epochs 120 --name win9")
+    print("下一步：uv run python scripts/yolo/train.py --epochs 120 --name win10")
     return 0
 
 

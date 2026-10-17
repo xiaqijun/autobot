@@ -385,12 +385,17 @@ def human_key(
 
     hold = rng.uniform(*p.key_hold)
     time.sleep(rng.uniform(*p.reaction))
-    km.keyboard(Mode.MANUAL, mask, [usage])
-    time.sleep(hold)
-    if mask:
-        km.keyboard(Mode.MANUAL, mask, [])          # 主键先弹，修饰键还按着
-        time.sleep(hold * rng.uniform(0.35, 0.75))
-    km.keyboard(Mode.MANUAL, 0, [])                 # 最后才松修饰键
+    try:
+        km.keyboard(Mode.MANUAL, mask, [usage])
+        time.sleep(hold)
+        if mask:
+            km.keyboard(Mode.MANUAL, mask, [])      # 主键先弹，修饰键还按着
+            time.sleep(hold * rng.uniform(0.35, 0.75))
+    finally:
+        # **不管出没出岔子，最后都必须松修饰键** ✗✗
+        #（实测血案：中途一断，Ctrl 就卡在"按住"状态 ✗ ——
+        #  之后所有点击都变成 Ctrl+点击，全乱 ✗。宁可多松一次，绝不卡住 ✓）
+        km.keyboard(Mode.MANUAL, 0, [])
 
 
 # --------------------------------------------------------------------------
@@ -409,13 +414,19 @@ def _tap(
 
     带修饰键时模拟人手的顺序：修饰键先按下 → 主键按下 → 主键弹起 →
     修饰键稍晚松开（真实打字时 Shift 总是"包住"字母键）。
+
+    .. important::
+       最后那发"全松"在 ``finally`` 里 ✗ —— 中途炸了也不能把修饰键卡住 ✓
+       （实测血案：Ctrl 卡住后所有点击都变 Ctrl+点击 ✗）。
     """
-    km.keyboard(Mode.MANUAL, modifiers, [usage])
-    time.sleep(hold)
-    if modifiers:
-        km.keyboard(Mode.MANUAL, modifiers, [])
-        time.sleep(hold * rng.uniform(0.35, 0.75))
-    km.keyboard(Mode.MANUAL, 0, [])
+    try:
+        km.keyboard(Mode.MANUAL, modifiers, [usage])
+        time.sleep(hold)
+        if modifiers:
+            km.keyboard(Mode.MANUAL, modifiers, [])
+            time.sleep(hold * rng.uniform(0.35, 0.75))
+    finally:
+        km.keyboard(Mode.MANUAL, 0, [])
 
 
 def human_type(

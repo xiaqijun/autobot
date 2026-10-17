@@ -96,7 +96,16 @@ class BotClient:
         return cls(settings, client, profile_dir=profile_dir, log=log)
 
     def close(self) -> None:
-        """收工：关掉常驻的 OCR 子进程 ✓（没有就不管 ✓）"""
+        """收工：**先松开一切** ✗ -> 再关常驻的 OCR 子进程 ✓（没有就不管 ✓）"""
+        try:
+            # 设备上可能还按着修饰键/鼠标键（出过"Ctrl 卡住"的血案 ✗）——
+            # 关门前无脑补一发"全松" ✓：松错了没有代价，卡住代价很大 ✗
+            from .jdkey import Mode
+
+            self.km().keyboard(Mode.MANUAL, 0, [])
+            self.km().mouse(0)
+        except Exception:
+            pass
         if self._ocr is not None:
             try:
                 self._ocr.close()

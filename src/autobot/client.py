@@ -347,6 +347,50 @@ class BotClient:
         """「刷怪」窗里还剩几只怪 ✓（``0`` = 这一波打完了 ✓）"""
         return len(self.spawn_rows())
 
+    def drones_in_space(self) -> int | None:
+        """「太空中的无人机」还剩几个 ✓（读无人机窗 ✓）—— ``0`` = 全回舱 ✓
+
+        实测格式：``太空中的无人机（0/4）`` ✓ —— 取括号里**第一个数字** ✓。
+        连这一节都没有 -> ``0`` ✓；有节但数字读不出 -> ``None`` ✗（没法判 ✓）
+        """
+        box = self._win_box("drones", "无人机")
+        text = "".join(
+            t for t, _s, _b in self.ocr.read(self.grab(), region=tuple(box))
+        ).replace(" ", "").replace("　", "")
+        m = re.search(r"太空中的无人机[^0-9]*(\d+)", text)
+        if m:
+            return int(m.group(1))
+        if "太空中的无人机" not in text:
+            return 0
+        return None
+
+    def wait_drones_aboard(self, *, timeout: float = 45.0) -> bool:
+        """等无人机**真的全回舱** ✓（用户："无人机收回后，才进行跃迁" ✓）
+
+        每 ~2.5 秒读一次无人机窗 ✓；全回 -> True ✓。
+        超时 -> **照样先跑** ✓（命比无人机值钱 ✗ —— 日志会写明 ✗）
+        """
+        t0 = time.monotonic()
+        last: int | None = None
+        while time.monotonic() - t0 < timeout:
+            if self.should_stop is not None and self.should_stop():
+                self.say("   （被要求停 —— 不等无人机了 ✓）")
+                return False
+            try:
+                n = self.drones_in_space()
+            except Exception as exc:
+                self.say(f"   （读无人机窗失败：{exc} —— 先当你收完了 ✓）")
+                return True
+            if n == 0:
+                self.say(f"   无人机全回舱 ✓（等了 {time.monotonic() - t0:.1f} 秒 ✓）")
+                return True
+            if n is not None and n != last:
+                self.say(f"   还在太空里 {n} 架 —— 等它们回家 ✓")
+                last = n
+            time.sleep(2.5)
+        self.say(f"   ⚠️ {timeout:g} 秒还没全回 ✗ —— 不等了，先跑要紧 ✓")
+        return False
+
     def orbit_first(self) -> bool:
         """环绕：**有残骸绕残骸** ✗，没有就绕**第一只怪** ✓（环绕距离用游戏默认 ✓）
 
@@ -784,6 +828,8 @@ class BotClient:
         if no_escape:
             self.alarm("不跑路（no_escape）—— 自己判断 ✗")
             return False
+        self.say("等无人机全回舱再跳（没全回就跳 = 全丢 ✗）…")
+        self.wait_drones_aboard(timeout=45.0)
 
         def warp_row(row: ScanRow) -> bool:
             """右键这一行 -> 读文字点「跃迁至 0 m 内」✓"""
@@ -794,10 +840,26 @@ class BotClient:
 
         with self.focus():
             human_pause(self.rng, (0.2, 0.4))
-            self.say("跑路①：试「安全点」窗口那一行…")
-            x1, y1, x2, y2 = getattr(self.settings, "安全点行", (263, 530, 455, 549))
-            row = ScanRow(index=0, top=y1, bottom=y2, x1=x1, x2=x2)
-            if warp_row(row):
+            self.say("跑路①：读「安全点」窗，右键那一行…")
+            row = None
+            try:
+                box = self._win_box("safespot", "安全点")
+                x1, y1 = box[0], box[1]
+                items = self.ocr.read(self.grab(), region=tuple(box))
+                picks = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
+                         for t, s, b in items if "安全点" in t]
+                # 标题在最上面（"安全点（danzifeidudu1）[1]" ✗）——
+                # 取**最靠下**的那个 = 列表里的行 ✓（实测：标题 y≈11 / 行 y≈58 ✓）
+                pick = max(picks, key=lambda c: c[2][1]) if picks else None
+                if pick is not None:
+                    _tp, _sp, b = pick
+                    row = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
+                                  bottom=(b[1] + b[3]) // 2 + 6,
+                                  x1=b[0], x2=b[2])
+                    self.say(f"   瞄到：{_tp!r} ✓")
+            except Exception as exc:
+                self.say(f"   （读安全点窗失败：{exc} ✗）")
+            if row is not None and warp_row(row):
                 self.say("✅ 跃迁指令已发（安全点）")
                 return True
 

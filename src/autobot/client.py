@@ -263,7 +263,7 @@ class BotClient:
         """本地名单里的红名 -> ``[(y1, y2, 红像素数), ...]``（``[]`` = 没有 ✓）
 
         区域取 **YOLO 认到的「本地」窗** ✓ —— 窗口挪到哪就读哪 ✓
-        （老坐标是"一扇总览翻页"时代量的 ✗ —— 和友军蓝条是同一颗钉子 ✓）。
+        （老坐标是"一扇总览翻页"时代量的 ✗ —— 和友军窗那颗钉子同款 ✓）。
         认不到本地窗才退回 ``settings.本地区域`` ✗（老布局兜底 ✓）。
 
         窗口**顶部那块 chrome 挖掉** ✗（标签栏 + 人数/小人图标 ✓）：
@@ -287,27 +287,46 @@ class BotClient:
             t[:chrome, :] = False
         return tint.enemy_rows(t, y1)
 
-    def blue_overview(self) -> tuple[list, tuple]:
-        """**友军窗**里蓝色底纹的行 -> ``([(y1, y2, 占比), ...], 区域)`` ✓
+    def friendly_window_box(self) -> tuple:
+        """「友军」窗的整框（画面坐标 ✓）—— 认不到会刷新一次再试 ✓"""
+        box = self.windows().get("friendly")
+        if box is None:
+            box = self.windows(refresh=True).get("friendly")
+        if box is None:
+            raise RuntimeError("画面里没认到「友军」窗（它关着？被压住了？）")
+        return box
 
-        区域取 **YOLO 认到的「友军」窗** ✓ —— 窗口挪到哪就读哪 ✓。
-        认不到友军窗才退回 ``settings.总览区域`` ✗（老布局兜底 ✓）：
-        窗口从"一扇总览翻页"拆成独立小窗之后，老坐标框的还是以前那块地方 ✗
-        （用户："友军建筑不识别蓝条了" ✓ 就是撞的这颗钉子 ✓）。
+    def friendly_rows(self) -> list:
+        """OCR 读「友军」窗的**文字行** -> ``[{距离, 文本, y, 框}, ...]`` ✓
+
+        用户："不要检测蓝色底纹" ✓ —— 认的是**字** ✗ 不是颜色：
+        列表是「距离 | 名字 | 类型」三列，本来就按距离排好 ✓。
+        「星门」行也照读 ✓ —— 跳不跳由调用方定（跑路挑建筑时会跳过 ✗）。
+        表头 / 「没有发现任何东西」这些没有距离的行**自动滤掉** ✓。
         """
-        box = None
-        try:
-            box = self.windows().get("friendly")
-        except Exception:
-            pass
-        if box:
-            x1, y1, x2, y2 = box
-            region = (x1 + 4, y1 + 4, x2 - 4, y2 - 4)   # 去掉窗框那几像素 ✓
-        else:
-            region = getattr(self.settings, "总览区域", tint.DEFAULT_REGION)
+        box = self.friendly_window_box()
         img = self.grab()
-        t, (x1, y1, x2, y2) = tint.tint_of(img, region, "blue")
-        return tint.blue_rows(t, y1, x2 - x1), (x1, y1, x2, y2)
+        x1, y1 = box[0], box[1]
+        items = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
+                 for t, s, b in self.ocr.read(img, region=box)]
+        out = []
+        for row in anomalies.group_rows(items):
+            dist = ""
+            rest: list[str] = []
+            boxes: list = []
+            for text, _s, b in row:
+                t = text.strip()
+                if not dist and anomalies.DIST_RE.match(t.replace(" ", "")):
+                    dist = t
+                else:
+                    rest.append(t)
+                boxes.append(b)
+            if not dist:
+                continue                      # 表头 / 空窗提示 ✓
+            bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                  max(b[2] for b in boxes), max(b[3] for b in boxes))
+            out.append({"距离": dist, "文本": " ".join(rest), "y": bb[1], "框": bb})
+        return out
 
     # ================= 动（输入 —— 自动置顶 ✓）=================
 
@@ -460,7 +479,7 @@ class BotClient:
         跑路两级（和 ``warp_safe.py`` 一致 ✓）：
 
             ① 「安全点」窗口那一行（位置固定、内容无歧义 ✓）
-            ② 「友军」窗里**蓝色底纹**那条（取最上面 = 最近 ✓）
+            ② 「友军」窗里**最近的一栋建筑**（读文字挑 ✓ 星门跳过 ✗）
 
         两级都是：右键那一行 -> **读文字点「跃迁至0m…」** ✓
         （菜单模板退休 ✗ —— 和刷怪跃迁走**同一条路** ✓ 只有一种方式好验证 ✓）
@@ -488,27 +507,31 @@ class BotClient:
                 self.say("✅ 跃迁指令已发（安全点）")
                 return True
 
-        # 没点到 -> 按一下 Esc 关掉可能弹出来的菜单 ✓ -> 退到蓝条那条
+        # 没点到 -> 按一下 Esc 关掉可能弹出来的菜单 ✓ -> 读友军窗挑最近的建筑
         self.press(["esc"])
         human_pause(self.rng, (0.3, 0.6))
         with self.focus():
-            self.say("跑路②：退到友军窗，找蓝色底纹那条…")
+            self.say("跑路②：读「友军」窗的文字，挑最近的建筑（星门跳过 ✗）…")
             try:
-                rows, (ox1, _oy1, ox2, _oy2) = self.blue_overview()
+                frows = self.friendly_rows()
             except Exception as exc:
                 self.alarm(f"读友军窗失败（{exc}）—— **手动跳** ✗")
                 return False
-            if not rows:
-                self.alarm("友军窗里没有蓝色底纹的行 —— **手动跳** ✗")
+            cand = [r for r in frows if "星门" not in r["文本"]]
+            if not cand:
+                self.alarm(f"友军窗里没读到建筑（星门跳过 {len(frows)} 条 ✗）"
+                           f"—— **手动跳** ✗")
                 return False
-            a, b, _f = rows[0]
-            mid = (a + b) // 2
-            row = ScanRow(index=0, top=mid - 11, bottom=mid + 11,
-                          x1=ox1 + 20, x2=ox2 - 20)
+            r0 = cand[0]
+            b = r0["框"]
+            mid = (b[1] + b[3]) // 2
+            row = ScanRow(index=0, top=mid - 6, bottom=mid + 6,
+                          x1=b[0], x2=b[2])
+            self.say(f"   最近建筑：{r0['距离']} {r0['文本'][:24]} ✓")
             if warp_row(row):
-                self.say("✅ 跃迁指令已发（友军窗蓝条）")
+                self.say("✅ 跃迁指令已发（友军窗最近的建筑）")
                 return True
-            self.alarm("友军窗那条也没点到 —— **手动跳** ✗")
+            self.alarm("那条也没点到 —— **手动跳** ✗")
             return False
 
     # ================= 挑目标 / 等（监视）=================
@@ -636,13 +659,19 @@ class BotClient:
             self.say(f"   装备#{i + 1}  峰值 {d['peak']:>4d}px / 波动 {d['spread']:>3d}px  "
                      f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
 
-        try:                                   # 友军 = 「友军」窗里**蓝色底纹的行** ✓（跑路用 ✓）
-            blue, _region = self.blue_overview()
-            if blue:
-                self.say(f"   友军/安全建筑：友军窗里有 {len(blue)} 条蓝色底纹的行（跑路的目标 ✓）")
+        try:                                   # 友军 = 读「友军」窗的**文字** ✓（不认颜色 ✗）
+            frows = self.friendly_rows()
+            cand = [r for r in frows if "星门" not in r["文本"]]
+            if cand:
+                r0 = cand[0]
+                self.say(f"   友军/安全建筑：读到 {len(frows)} 条，最近的建筑 "
+                         f"{r0['距离']} {r0['文本'][:24]} ✓")
+                for r in cand[1:3]:
+                    self.say(f"      {r['距离']} {r['文本'][:24]}")
+            elif frows:
+                self.say(f"   友军/安全建筑：只读到星门（{len(frows)} 条 ✓）")
             else:
-                self.say("   友军/安全建筑：**没看到蓝色底纹**"
-                         "（友军窗上真没有？还是友军窗没认到 ✓）")
+                self.say("   友军/安全建筑：友军窗里没读到条目 ✓（空窗 / 没认到窗 ✓）")
         except Exception as exc:
             self.say(f"   友军/安全建筑：看不了（{exc}）")
 

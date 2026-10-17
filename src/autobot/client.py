@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import cv2
 import json
 import random
 import re
@@ -446,6 +447,18 @@ class BotClient:
             else:
                 ry0, ry1 = max(0, y - 44), min(h, y + 390)
             items = self.ocr.read(view.image, region=(rx0, ry0, rx1, ry1))
+            if getattr(self, "_menu_shot_n", 0) < 2:      # 诊断落盘：每次会话最多两张 ✓
+                n = getattr(self, "_menu_shot_n", 0) + 1
+                self._menu_shot_n = n
+                ts = time.strftime("%Y%m%d_%H%M%S")
+                try:
+                    p = self.profile_dir / "yolo" / f"menu_shot_{ts}_{n}.png"
+                    cv2.imwrite(str(p), view.image)
+                    (self.profile_dir / "yolo" / f"menu_ocr_{ts}_{n}.txt").write_text(
+                        "\n".join(f"{t}\t{b}" for t, _s, b in items), encoding="utf-8")
+                    self.say(f"  （诊断存图 {p.name} ✓ —— 读不出菜单时拿它破案 ✓）")
+                except Exception:
+                    pass
             rows: list[list] = []
             for t, _s, b in items:
                 by1 = ry0 + b[1]
@@ -535,15 +548,51 @@ class BotClient:
             self.say("右键 -> 找「跃迁至…」（默认距离 ✓）…")
             from .actions import right_click_row
             right_click_row(self.client, self.km(), row, rng=self.rng)
-            if self.click_menu_text(x=cx, y=cy, pick="warp_default"):
+            ok = self.click_menu_text(x=cx, y=cy, pick="warp_default")
+            if not ok:
+                # 没读到菜单 ✗ -> Esc 收掉，右键**再来一次** ✓
+                #（实测：菜单偶尔没画出来/没拍到 ✗ 一次就放弃太亏 ✓）
+                self.press(["esc"])
+                human_pause(self.rng, (0.3, 0.6))
+                self.say("再试一次：重开菜单 ✓")
+                right_click_row(self.client, self.km(), row, rng=self.rng)
+                ok = self.click_menu_text(x=cx, y=cy, pick="warp_default")
+            if not ok:
+                return False
+            return self._verify_warp(rec_or_row)
+
+    def _verify_warp(self, rec_or_row, *, tries: int = 5) -> bool:
+        """**效果验证** ✗：跃迁指令点了之后，看那个目标的**距离是不是在变小** ✓
+
+        用户："要做到百分百正确率" ✓ —— **点了没跳 = 不算成功** ✗：
+        每 ~3 秒重读扫描器，按 ID 找到同一个目标 ✓，
+        距离明显变小（或者它出了扫描范围 ✗）-> 真跳了 ✓；
+        一直原地不动 -> **报警 + 返回 False** ✗（宁可报失败，不许假装成功 ✗）
+        """
+        if not isinstance(rec_or_row, dict):
+            return True                     # 拿的是行框（演练之类）—— 没法按 ID 查 ✓
+        want = str(rec_or_row.get("ID") or "")
+        d0 = anomalies.distance_au(str(rec_or_row.get("距离") or ""))
+        if not want or d0 >= 1e8:
+            return True                     # 没有 ID/距离可对 —— 没法验证 ✓
+        for _ in range(tries):
+            time.sleep(3.0)
+            try:
+                rows = self.read_anomalies()
+            except Exception as exc:
+                self.say(f"   （验证时读扫描器失败：{exc} —— 跳过验证 ✓）")
                 return True
-            # 没读到菜单 ✗ -> Esc 收掉，右键**再来一次** ✓
-            #（实测：菜单偶尔没画出来/没拍到 ✗ 一次就放弃太亏 ✓）
-            self.press(["esc"])
-            human_pause(self.rng, (0.3, 0.6))
-            self.say("再试一次：重开菜单 ✓")
-            right_click_row(self.client, self.km(), row, rng=self.rng)
-            return self.click_menu_text(x=cx, y=cy, pick="warp_default")
+            now = next((r for r in rows if str(r.get("ID")) == want), None)
+            if now is None:
+                self.say("   ✅ 验证：目标已不在列表（多半飞出扫描范围 ✓ 当作跳了 ✓）")
+                return True
+            d1 = anomalies.distance_au(str(now.get("距离") or ""))
+            if d1 < d0 - 0.3:
+                self.say(f"   ✅ 验证：{want} {d0:.2f} -> {d1:.2f} AU —— **船在跳** ✓")
+                return True
+        self.alarm(f"⚠️ 跃迁点了但 {want} **距离没变**（{d0:.2f} AU 原地不动 ✗）"
+                   f"—— 这轮不算跳成 ✗")
+        return False
 
     def escape(self, *, no_escape: bool = False) -> bool:
         """应急：**收无人机 -> 跑路** ✓

@@ -289,6 +289,90 @@ class BotClient:
             t[:chrome, :] = False
         return tint.enemy_rows(t, y1)
 
+    def _win_box(self, cls: str, cn: str) -> tuple:
+        """认一扇窗的框（认不到刷新一次再试 ✓）"""
+        box = self.windows().get(cls)
+        if box is None:
+            box = self.windows(refresh=True).get(cls)
+        if box is None:
+            raise RuntimeError(f"画面里没认到「{cn}」窗（它关着？被压住了？）")
+        return box
+
+    def _table_rows(self, box) -> list:
+        """总览类窗口的**通用**读法（距离/名字/类型 三列 ✓）-> ``[{距离, 文本, y, 框}]`` ✓
+
+        「刷怪」「生产」都用它 ✓（「友军」那套还带"假框自愈" ✗ 这里没带 ✗）。
+        """
+        img = self.grab()
+        x1, y1 = box[0], box[1]
+        items = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
+                 for t, s, b in self.ocr.read(img, region=tuple(box))]
+        out = []
+        for row in anomalies.group_rows(items):
+            dist = ""
+            rest: list[str] = []
+            boxes: list = []
+            for text, _s, b in row:
+                t = text.strip()
+                if not dist and anomalies.DIST_RE.match(t.replace(" ", "")):
+                    dist = t
+                else:
+                    rest.append(t)
+                boxes.append(b)
+            if not dist:
+                continue                      # 表头 / 空窗提示 ✓
+            bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                  max(b[2] for b in boxes), max(b[3] for b in boxes))
+            out.append({"距离": dist, "文本": " ".join(rest), "y": bb[1], "框": bb})
+        return out
+
+    def spawn_rows(self) -> list:
+        """读「刷怪」窗里的怪（OCR ✓）-> 行列表 ✓（``[]`` = 没怪了 ✓）"""
+        return self._table_rows(self._win_box("spawn", "刷怪"))
+
+    def prod_rows(self) -> list:
+        """读「生产」窗里的残骸（OCR ✓）-> 行列表 ✓"""
+        return self._table_rows(self._win_box("prod", "生产"))
+
+    def rat_count(self) -> int:
+        """「刷怪」窗里还剩几只怪 ✓（``0`` = 这一波打完了 ✓）"""
+        return len(self.spawn_rows())
+
+    def orbit_first(self) -> bool:
+        """环绕：**有残骸绕残骸** ✗，没有就绕**第一只怪** ✓（环绕距离用游戏默认 ✓）
+
+        读「生产」窗（残骸 ✓）-> 有就绕它；否则「刷怪」窗（怪 ✓）-> 绕第一只 ✓。
+        两边都空 -> 说一声 + 返回 False ✓（还没落地/打完了 ✓ 都正常 ✓）
+        """
+        from .actions import right_click_row
+
+        target = ""
+        row_rect = None
+        try:
+            for cls, cn in (("prod", "残骸"), ("spawn", "怪")):
+                rows = self._table_rows(self._win_box(cls, cn))
+                if rows:
+                    r0 = rows[0]
+                    b = r0["框"]
+                    row_rect = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
+                                       bottom=(b[1] + b[3]) // 2 + 6,
+                                       x1=b[0], x2=b[2])
+                    target = f"{cn} {r0['距离']} {r0['文本'][:20]}"
+                    break
+        except Exception as exc:
+            self.say(f"环绕：读窗口失败（{exc}）✗")
+            return False
+        if row_rect is None:
+            self.say("环绕：残骸和怪都没有 —— 没东西可绕 ✓（还没落地？）")
+            return False
+        with self.focus():
+            human_pause(self.rng, (0.2, 0.4))
+            cx = (row_rect.x1 + row_rect.x2) // 2
+            cy = (row_rect.top + row_rect.bottom) // 2
+            self.say(f"环绕目标：{target} ✓")
+            right_click_row(self.client, self.km(), row_rect, rng=self.rng)
+            return self.click_menu_text(x=cx, y=cy, pick="orbit")
+
     def friendly_window_box(self) -> tuple:
         """「友军」窗的整框（画面坐标 ✓）—— 认不到会刷新一次再试 ✓"""
         box = self.windows().get("friendly")
@@ -495,6 +579,17 @@ class BotClient:
             for row in rows:
                 row.sort(key=lambda c: c[2][0])           # 行内按 x ✓
                 flat = "".join(c[1] for c in row).replace(" ", "").replace("　", "")
+                if pick == "orbit":
+                    # 「环绕」直接项 = 没有箭头、没有数字的那行 ✓（带箭头的 = 子菜单 ✗）
+                    if "环绕" in flat:
+                        if re.search(r"[>》»►▸→]|\d", flat):
+                            parent = parent or row
+                        else:
+                            y_top = min(c[0] for c in row)
+                            cands.append((y_top, flat,
+                                          rx0 + row[0][2][0], rx0 + row[0][2][2],
+                                          ry0 + (row[0][2][1] + row[0][2][3]) // 2))
+                    continue
                 # **实测血案** ✗：右键落点是随机的 -> 菜单有时开在偏右 ✗ ->
                 # OCR 区域里混进左侧没被菜单盖住的**扫描器文字** ✗，
                 # 和菜单项并成同一行 -> 整行变成 "若岩跃迁至》>" 这种 ✗
@@ -555,6 +650,8 @@ class BotClient:
         if pick == "warp_default":
             self.alarm("菜单里没有和「默认跃迁距离」一致的距离项 ✗ —— "
                        "先在游戏里：右键 -> 跃迁至 ▶ -> 设置默认距离 ✓")
+        elif pick == "orbit":
+            self.say("  菜单里没读到「环绕」项 ✗（菜单没弹出来？）")
         else:
             self.say("  菜单里没读到「跃迁至0m内」✗（菜单没弹出来 / 被挡了？）")
         return False
@@ -724,13 +821,17 @@ class BotClient:
         return None
 
     def watch(self, seconds: float, *, what: str, red_interval: float | None = None,
-              mod_check=None, on_mod_off=None, mod_interval: float | None = None) -> str:
+              mod_check=None, on_mod_off=None, mod_interval: float | None = None,
+              stop_when=None) -> str:
         """等 ``seconds`` 秒，**顺便一直盯着** ✓ -> ``"done"`` / ``"red"`` / ``"cancelled"``
 
         * 每 ``red_interval`` 秒看一次本地（红名 -> 立刻返回 ``"red"`` ✓）
           —— 不动键鼠 ✓ 抓屏能穿透遮挡 ✓ 不必抢焦点 ✓
         * 给了 ``mod_check`` 就每 ``mod_interval`` 秒复查一次装备 ——
           掉了就报警 + 调 ``on_mod_off()`` 重开 ✓（然后接着等 ✓）
+        * 给了 ``stop_when`` 就每 6 秒问一次"结束了吗" ✓ —— 返回 True 就**提前收工** ✓
+          （用户："何时停止刷怪也没有检测啊" ✓ —— 判据 = 「刷怪」窗读不到怪了 ✓；
+          **至少 20 秒后**才许判结束 ✗ —— 防落地瞬间窗口还没刷出来就误判 ✓）
         * 设了 :attr:`should_stop` 且它返回 ``True`` -> 立刻返回 ``"cancelled"`` ✓
         """
         if red_interval is None:
@@ -741,6 +842,7 @@ class BotClient:
         t_red = t0
         t_mod = t0 + mod_interval
         t_log = t0 + 30
+        t_stop = t0 + 20.0                       # 至少 20 秒后才许判"结束" ✓
         self.say(f"等 {seconds:g} 秒（{what}）—— 期间每 {red_interval:g} 秒看一眼本地 ✓")
         while True:
             if self.should_stop is not None and self.should_stop():
@@ -750,6 +852,14 @@ class BotClient:
             left = t0 + seconds - now
             if left <= 0:
                 return "done"
+            if stop_when is not None and now >= t_stop:
+                t_stop = now + 6.0
+                try:
+                    if stop_when():
+                        self.say(f"  {what}：结束了 ✓ —— 提前收工 ✓")
+                        return "done"
+                except Exception as exc:
+                    self.say(f"⚠️ 结束检测失败（{exc}）—— 稍后再看")
             if mod_check is not None and now >= t_mod:
                 t_mod = now + mod_interval
                 try:

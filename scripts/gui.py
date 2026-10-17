@@ -148,6 +148,7 @@ class Panel:
             ("收无人机 ⚠", self.action_recall, True),
             ("跃迁到最近老巢 ⚠", self.action_warp, True),
             ("跑路（收机 + 安全点/友军建筑）⚠", self.action_escape, True),
+            ("环绕目标（残骸/怪）⚠", self.action_orbit, True),
             ("跑一轮 rat（演练）", self.action_rat_dry, False),
             ("跑一轮 rat（真做）⚠", self.action_rat_real, True),
         ]
@@ -386,6 +387,10 @@ class Panel:
 
     def action_recall(self) -> None:
         self.bot.recall_drones()
+
+    def action_orbit(self) -> None:
+        ok = self.bot.orbit_first()
+        self.post_log("环绕指令已发 ✓" if ok else "环绕没成 ✗（看上面的原因）")
 
     def action_warp(self) -> None:
         target = self.bot.pick_anomaly()

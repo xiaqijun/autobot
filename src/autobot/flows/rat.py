@@ -149,6 +149,12 @@ class RatFlow(Flow):
             bot.escape(no_escape=args.no_escape)
             return "escaped"
 
+        # ---- ④.5 环绕（有残骸绕残骸 ✗，没有绕第一只怪 ✓ 环绕距离用游戏默认 ✓）----
+        try:
+            bot.orbit_first()
+        except Exception as exc:
+            bot.say(f"环绕没成（{exc}）—— 继续 ✓（不影响打怪 ✓）")
+
         # ---- ⑤ 放无人机（+ ⑥ 攻击装备）----
         bot.launch_drones()
         atk = list(_s(bot, "攻击装备", ()))
@@ -164,8 +170,12 @@ class RatFlow(Flow):
         def reopen() -> None:
             bot.ensure_modules(_defense_keys(bot), what="防御装备（掉了重开）")
 
+        def all_dead() -> bool:
+            """「刷怪」窗读不到怪 = 这一波打完 ✓（用户："何时停止刷怪也没有检测" ✓）"""
+            return bot.rat_count() == 0
+
         why = bot.watch(args.farm, what="打怪", mod_check=defense_off,
-                        on_mod_off=reopen)
+                        on_mod_off=reopen, stop_when=all_dead)
         if why == "cancelled":
             return "cancelled"
         if why == "red":

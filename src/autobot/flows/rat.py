@@ -170,40 +170,30 @@ class RatFlow(Flow):
         def reopen() -> None:
             bot.ensure_modules(_defense_keys(bot), what="防御装备（掉了重开）")
 
-        site_id = str(target.get("ID") or "")
-        gone = 0
         empty_since = 0.0
 
         def all_done() -> bool:
-            """打完的判据（**怪有很多波次** ✗ 不能只看"没怪" ✗）：
-               ① 本站**从扫描器消失**（站点打完才消失 ✓）连中 3 次 ✓ —— 主判据 ✓
-               ② 兜底：「刷怪」窗**连续空 90 秒** ✓（波次间隙几秒~几十秒 ✗
-                  只有真没下文了才会空这么久 ✓）
-               「打怪秒数」留着当最终上限 ✓
+            """打完的判据（**用户拍板 ✓**）：**刷怪窗连续空 20 秒** = 刷完了 ✓
+
+            怪有多波次 ✗ —— 波次间隙通常短 ✓；真空满 20 秒 = 真没下文了 ✓
+            （要调这个秒数，就在这里改 ✗。「打怪秒数」还留着当最终上限 ✓）
             """
-            nonlocal gone, empty_since
-            if not site_id:
-                return False
+            nonlocal empty_since
             try:
-                ids = [str(r.get("ID")) for r in bot.read_anomalies()]
                 empty = bot.rat_count() == 0
             except Exception:
                 return False
-            if site_id not in ids:
-                gone += 1
-                bot.say(f"   本轮扫描器里没有本站 ×{gone}/3 ✓")
-            else:
-                gone = 0
+            now = time.monotonic()
             if empty:
                 if not empty_since:
-                    empty_since = time.monotonic()
-                    bot.say("   刷怪窗空了（可能只是波次间隙 ✗ 先记着 ✓）")
-                elif time.monotonic() - empty_since > 90.0:
-                    bot.say("   刷怪窗连续空 90 秒 ✓ —— 当打完了 ✓")
+                    empty_since = now
+                    bot.say("   刷怪窗空了（可能只是波次间隙 ✗ 先数 20 秒 ✓）")
+                elif now - empty_since >= 20.0:
+                    bot.say("   刷怪窗连续空 20 秒 ✓ —— 当刷完了 ✓")
                     return True
             else:
                 empty_since = 0.0
-            return gone >= 3
+            return False
 
         why = bot.watch(args.farm, what="打怪", mod_check=defense_off,
                         on_mod_off=reopen, stop_when=all_done)

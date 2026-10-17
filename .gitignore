@@ -30,3 +30,13 @@ ui_profiles/yolo/windows.json
 ui_profiles/yolo/panel_log.txt
 ui_profiles/yolo/fail_*.png
 ui_profiles/yolo/state_now.png
+ui_profiles/yolo/*.png
+ui_profiles/yolo/*.csv
+
+# 生成的中间产物目录（工具可以重建，不进 git）
+ui_profiles/yolo/seeded/
+ui_profiles/yolo/framed/
+ui_profiles/yolo/masked/
+
+# 工具缓存
+.ruff_cache/

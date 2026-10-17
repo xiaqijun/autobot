@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -414,9 +415,14 @@ class BotClient:
         """菜单已弹出 -> **OCR 读文字**挑一项点掉 ✓（菜单模板退休 ✗ 治"模板过期" ✓）
 
         :param x, y: 刚才右键的点（画面坐标 ✓）—— 菜单就在它附近 ✓
-        :param pick: ``"warp_default"`` = 最上面那个「跃迁至…」（= 默认距离 ✓ 刷怪用）
-                     ``"warp_0m"``      = 「跃迁至0…」（跑路/安全点用 ✓）
+        :param pick: ``"warp_default"`` = 带距离的「跃迁至…」里**最上面**那个（= 默认距离 ✓
+                     刷怪用；**0 m 那种不算** ✗）；``"warp_0m"`` = 「跃迁至0…」（跑路/安全点 ✓）
         :return: 点到了没有 ✓
+
+        .. important::
+           「跃迁至」可能是个**子菜单父项**（写成"跃迁至▶"，**没有距离** ✗）——
+           直接点它只会把子菜单弹开、**船不动** ✗（实测撞过：用户报"没有跃迁" ✓）。
+           所以：认项必须**带距离** ✓；只剩父项时，**先点开子菜单再挑** ✓。
 
         同一行的文字块先归并（OCR 有时把「跃迁至」和「60 km 内」拆成两块 ✗），
         然后在**跃迁项**里按规则挑一行 ✓ —— 位置无所谓，认的是文字 ✓
@@ -425,6 +431,7 @@ class BotClient:
         from .human import human_click, human_move_to
 
         deadline = time.monotonic() + timeout
+        tried_submenu = False                    # 「跃迁至▶」子菜单只点开一次 ✓
         while time.monotonic() < deadline:
             view = grab_frame(self.client, settle=0.2)
             h, w = view.image.shape[:2]
@@ -451,15 +458,27 @@ class BotClient:
                 if not placed:
                     rows.append([(by1, t, b)])
             cands = []
+            parent = None
             for row in rows:
                 row.sort(key=lambda c: c[2][0])           # 行内按 x ✓
                 flat = "".join(c[1] for c in row).replace(" ", "").replace("　", "")
-                if not flat.startswith("跃迁至"):
+                dm = re.search(r"(\d[\d.,]*)\s*(au|km|k|m)", flat, re.I)
+                if dm is None:
+                    # 没有距离的「跃迁至…」= **子菜单父项** ✗（留着备用 ✓）
+                    if flat.startswith("跃迁至"):
+                        parent = parent or row
                     continue
-                if pick == "warp_0m" and not flat.startswith("跃迁至0"):
-                    continue                                # 默认距离项不是 0 ✓
-                if flat.rstrip("….") == "跃迁至":
-                    continue                                # 子菜单父项不算 ✗
+                zero = re.match(r"^0+([.,]0+)?$", dm.group(1)) is not None
+                # 子菜单里的项可能是**光秃秃的距离**（"20 km"/"20 km 内" ✓）——
+                # 只在子菜单打开后才认它，防"接近 0 m"那类项蒙混 ✗
+                bare = re.fullmatch(r"\d[\d.,]*(au|km|k|m)内?", flat, re.I) is not None
+                if not (flat.startswith("跃迁至") or (tried_submenu and bare)):
+                    continue
+                if pick == "warp_0m":
+                    if not (zero and (flat.startswith("跃迁至0") or bare)):
+                        continue                              # 0 m 专用的筛选 ✓
+                elif zero:
+                    continue                                  # 0 m 不是"默认距离项" ✗
                 y_top = min(c[0] for c in row)
                 x_left = min(rx0 + c[2][0] for c in row)
                 x_right = max(rx0 + c[2][2] for c in row)
@@ -467,6 +486,7 @@ class BotClient:
                 cands.append((y_top, flat, x_left, x_right, y_mid))
             if cands:
                 cands.sort(key=lambda c: c[0])             # 最上面的 = 默认距离项 ✓
+                self.say("  候选：" + " | ".join(c[1] for c in cands[:4]))
                 _t, flat, xl, xr, ymid = cands[0]
                 human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
                               tolerance=5, rng=self.rng)
@@ -474,6 +494,20 @@ class BotClient:
                 time.sleep(self.rng.uniform(0.35, 0.85))
                 self.say(f"  菜单点中：{flat!r} ✓")
                 return True
+            if parent is not None and not tried_submenu:
+                # 实测：异常行的菜单里「跃迁至」是**子菜单**（没有距离 ✗）——
+                # 直接点它船不动 ✗。这里点开它，下一轮从子菜单里挑带距离的项 ✓
+                tried_submenu = True
+                xl = min(rx0 + c[2][0] for c in parent)
+                xr = max(rx0 + c[2][2] for c in parent)
+                ymid = ry0 + (min(c[2][1] for c in parent)
+                              + max(c[2][3] for c in parent)) // 2
+                self.say("  菜单里没有带距离的项 —— 先把「跃迁至▶」点开，从子菜单挑 ✓")
+                human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
+                              tolerance=5, rng=self.rng)
+                human_click(self.km(), rng=self.rng)
+                time.sleep(0.5)
+                continue
             time.sleep(0.15)
         return False
 

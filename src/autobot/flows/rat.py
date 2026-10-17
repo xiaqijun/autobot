@@ -134,7 +134,7 @@ class RatFlow(Flow):
         # ---- ② 跃迁（+ ③ 途中开防御 ★）----
         try:
             if not bot.warp_to_anomaly(target):
-                bot.alarm("没点到「跃迁至 0 m 内」—— 这轮不跳，下一轮重选 ✗")
+                bot.alarm("没点到「跃迁至…」项 —— 这轮不跳，下一轮重选 ✗")
                 return "skipped"
         except RuntimeError as exc:
             bot.alarm(f"{exc} —— 这轮不跳 ✗")

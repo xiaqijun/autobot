@@ -429,7 +429,7 @@ class BotClient:
         human_click(self.km(), rng=self.rng)
         human_pause(self.rng, (0.2, 0.4))
 
-    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 4.0) -> bool:
+    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 12.0) -> bool:
         """菜单已弹出 -> **OCR 读文字**挑一项点掉 ✓（菜单模板退休 ✗ 治"模板过期" ✓）
 
         :param x, y: 刚才右键的点（画面坐标 ✓）—— 菜单就在它附近 ✓
@@ -464,7 +464,7 @@ class BotClient:
             else:
                 ry0, ry1 = max(0, y - 44), min(h, y + 390)
             items = self.ocr.read(view.image, region=(rx0, ry0, rx1, ry1))
-            if getattr(self, "_menu_shot_n", 0) < 2:      # 诊断落盘：每次会话最多两张 ✓
+            if getattr(self, "_menu_shot_n", 0) < 6:      # 诊断落盘：每次会话最多六张 ✓
                 n = getattr(self, "_menu_shot_n", 0) + 1
                 self._menu_shot_n = n
                 ts = time.strftime("%Y%m%d_%H%M%S")

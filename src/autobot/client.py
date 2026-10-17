@@ -502,14 +502,17 @@ class BotClient:
                     continue
                 # 只认：「跃迁至…」直接项 ✓ / 子菜单里光秃秃的"10km内" ✓；
                 # 别的项（朝向该处 / 清除结果 / 保持距离 xxx ✗）不许混进来 ✗
-                bare = re.fullmatch(r"\d[\d.,]*(au|km|k|m)内?", flat, re.I) is not None
+                bare = re.fullmatch(r"\d[\d.,]*(au|km|k|m)内?.*", flat, re.I) is not None
                 if not (flat.startswith("跃迁至") or (tried_submenu and bare)):
                     continue
                 try:
                     val = float(dm.group(1).replace(",", ""))
                 except ValueError:
                     continue
-                km = val / 1000.0 if dm.group(2).lower() == "m" else val
+                unit = dm.group(2).lower()
+                if unit in ("au", "k"):
+                    continue      # 菜单里只有 m / km ✗（防扫描器行的 "60.00AU" 撞进来 ✗✗）
+                km = val / 1000.0 if unit == "m" else val
                 if abs(km - want_km) > 0.01:
                     continue      # **距离不正好相等 = 不点** ✗（防点到 10km 这种 ✗✗）
                 # 互并的行（父项+子菜单第一项同高 ✗）要落在**带数字那块**上 ✓

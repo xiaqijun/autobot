@@ -370,7 +370,7 @@ class BotClient:
             cx = (row_rect.x1 + row_rect.x2) // 2
             cy = (row_rect.top + row_rect.bottom) // 2
             self.say(f"环绕目标：{target} ✓")
-            right_click_row(self.client, self.km(), row_rect, rng=self.rng)
+            self._right_click_at(cx, cy)
             return self.click_menu_text(x=cx, y=cy, pick="orbit")
 
     def friendly_window_box(self) -> tuple:
@@ -495,6 +495,25 @@ class BotClient:
             return False
         self.press([key], what="重扫扫描器")
         return True
+
+    def _right_click_at(self, x: int, y: int) -> None:
+        """右键**指定的画面点** —— 菜单就会开在**这个点**上 ✓✓
+
+        （原来右键落点是行内随机的 ✗ -> 菜单开的位置也飘 ✗ ->
+         菜单 OCR 区域对不准 ✗，有时整遍读空白等 12 秒 ✗ ——
+         用户："跃迁识别速度有点慢" ✓ 这就是最大的那块 ✗。
+         固定落点 = 区域永远准 ✓ = 第一遍就读到 ✓）
+        """
+        from .human import human_move_to
+        from .jdkey import MouseButton
+
+        human_move_to(self.km(), *self.client.to_screen(x, y),
+                      tolerance=5, rng=self.rng)
+        time.sleep(self.rng.uniform(0.12, 0.35))
+        self.km().mouse(MouseButton.RIGHT)
+        time.sleep(self.rng.uniform(0.06, 0.15))
+        self.km().mouse(0)
+        time.sleep(self.rng.uniform(0.65, 1.10))
 
     def close_menu_safe(self) -> None:
         """关掉可能弹着的菜单 —— **绝不用 Esc** ✗✗
@@ -679,15 +698,14 @@ class BotClient:
             click_row(self.client, self.km(), row, rng=self.rng)
             human_pause(self.rng, (0.25, 0.5))
             self.say("右键 -> 找「跃迁至…」（默认距离 ✓）…")
-            from .actions import right_click_row
-            right_click_row(self.client, self.km(), row, rng=self.rng)
+            self._right_click_at(cx, cy)
             ok = self.click_menu_text(x=cx, y=cy, pick="warp_default")
             if not ok:
                 # 没读到菜单 ✗ -> **点空白**收掉（不是 Esc ✗！！EVE 没菜单时
                 # Esc 会弹系统菜单 ✗ 就是这个坑）-> 右键再来一次 ✓
                 self.close_menu_safe()
                 self.say("再试一次：重开菜单 ✓")
-                right_click_row(self.client, self.km(), row, rng=self.rng)
+                self._right_click_at(cx, cy)
                 ok = self.click_menu_text(x=cx, y=cy, pick="warp_default")
             if not ok:
                 return False
@@ -742,13 +760,11 @@ class BotClient:
             self.alarm("不跑路（no_escape）—— 自己判断 ✗")
             return False
 
-        from .actions import right_click_row
-
         def warp_row(row: ScanRow) -> bool:
             """右键这一行 -> 读文字点「跃迁至 0 m 内」✓"""
             cx = (row.x1 + row.x2) // 2
             cy = (row.top + row.bottom) // 2
-            right_click_row(self.client, self.km(), row, rng=self.rng)
+            self._right_click_at(cx, cy)
             return self.click_menu_text(x=cx, y=cy, pick="warp_0m")
 
         with self.focus():

@@ -449,7 +449,7 @@ class BotClient:
         from .human import human_click, human_move_to
 
         deadline = time.monotonic() + timeout
-        tried_submenu = False                    # 「跃迁至▶」子菜单只点开一次 ✓
+        sub_tries = 0                            # 「跃迁至▶」悬停过几次（最多 2 次 ✓）
         while time.monotonic() < deadline:
             view = grab_frame(self.client, settle=0.2)
             h, w = view.image.shape[:2]
@@ -495,29 +495,34 @@ class BotClient:
             for row in rows:
                 row.sort(key=lambda c: c[2][0])           # 行内按 x ✓
                 flat = "".join(c[1] for c in row).replace(" ", "").replace("　", "")
+                # **实测血案** ✗：右键落点是随机的 -> 菜单有时开在偏右 ✗ ->
+                # OCR 区域里混进左侧没被菜单盖住的**扫描器文字** ✗，
+                # 和菜单项并成同一行 -> 整行变成 "若岩跃迁至》>" 这种 ✗
+                # 所以判断用**包含**（"跃迁至" in flat ✓）而不是"以它开头" ✗✗
+                warp_word = "跃迁至" in flat
                 dm = re.search(r"(\d[\d.,]*)\s*(au|km|k|m)", flat, re.I)
-                if dm is None:
-                    if flat.startswith("跃迁至"):
+                unit = dm.group(2).lower() if dm else ""
+                if dm is None or unit in ("au", "k"):
+                    if warp_word:
                         parent = parent or row           # 子菜单父项（没有距离 ✗）
                     continue
-                # 只认：「跃迁至…」直接项 ✓ / 子菜单里光秃秃的"10km内" ✓；
-                # 别的项（朝向该处 / 清除结果 / 保持距离 xxx ✗）不许混进来 ✗
-                bare = re.fullmatch(r"\d[\d.,]*(au|km|k|m)内?.*", flat, re.I) is not None
-                if not (flat.startswith("跃迁至") or (tried_submenu and bare)):
+                # 只认：「跃迁至…」直接项 ✓ / 子菜单里带"内"的距离项（"10km内" ✓）
+                sub_item = re.search(r"\d[\d.,]*(au|km|k|m)内", flat, re.I) is not None
+                if not (warp_word or (sub_tries > 0 and sub_item)):
                     continue
                 try:
                     val = float(dm.group(1).replace(",", ""))
                 except ValueError:
                     continue
-                unit = dm.group(2).lower()
-                if unit in ("au", "k"):
-                    continue      # 菜单里只有 m / km ✗（防扫描器行的 "60.00AU" 撞进来 ✗✗）
                 km = val / 1000.0 if unit == "m" else val
                 if abs(km - want_km) > 0.01:
                     continue      # **距离不正好相等 = 不点** ✗（防点到 10km 这种 ✗✗）
-                # 互并的行（父项+子菜单第一项同高 ✗）要落在**带数字那块**上 ✓
-                hit = next((bx for t2, _s2, bx in row if re.search(r"\d", t2)),
-                           row[0][2])
+                # 点击要落在**带 km/m 距离那块**上（背景行有时也有数字 ✗）
+                hit = (next((bx for t2, _s2, bx in row
+                             if re.search(r"\d[\d.,]*\s*(km|m)", t2, re.I)), None)
+                       or next((bx for t2, _s2, bx in row
+                                if re.search(r"\d", t2)), None)
+                       or row[0][2])
                 y_top = min(c[0] for c in row)
                 cands.append((y_top, flat,
                               rx0 + hit[0], rx0 + hit[2],
@@ -532,10 +537,10 @@ class BotClient:
                 time.sleep(self.rng.uniform(0.35, 0.85))
                 self.say(f"  菜单点中：{flat!r} ✓")
                 return True
-            if parent is not None and not tried_submenu:
-                # 实测：**悬停**「跃迁至▶」就会弹出子菜单 ✓（不用点 ✗；
-                # 点击有时反而把整个菜单点掉了 ✗）
-                tried_submenu = True
+            if parent is not None and sub_tries < 2:
+                # 实测：**悬停**「跃迁至▶」会弹出子菜单 ✓（别点 ✗ —— 点有时会把
+                # 整个菜单点没 ✗）；悬停后没看到子菜单就再悬一次 ✓（最多两次 ✓）
+                sub_tries += 1
                 xl = min(rx0 + c[2][0] for c in parent)
                 xr = max(rx0 + c[2][2] for c in parent)
                 ymid = ry0 + (min(c[2][1] for c in parent)

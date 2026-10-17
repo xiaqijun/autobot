@@ -185,15 +185,32 @@ class BotClient:
            一次 10~20 秒 ✗（用户："再刷一下状态识别速度很慢" ✓）。
            窗口在一局里几乎不动 ✓，所以：**有缓存就用缓存** ✓，
            要强制重认就 ``refresh=True``，或重启面板 ✓。
+
+        .. important::
+           这次没认到的类，**用上次存的坐标兜底** ✓（``windows.json`` ✓）——
+           「友军」窗的置信度会**忽高忽低**（实测 0.08+ 掉到 0.012 ✗），
+           一掉下去整类认不到 ✗；可窗口一局里几乎不动 ✓，
+           上次的坐标基本还对 ✓（都是**只读**用法 ✓ 挪窗了重启面板重认 ✓）。
         """
         if self._windows is not None and not refresh:
             return self._windows
         t0 = time.monotonic()
         wins = window_detect.detect_windows()
-        self._windows = wins
         self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
+        p = self.profile_dir / "yolo" / "windows.json"
         try:
-            p = self.profile_dir / "yolo" / "windows.json"
+            old = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        filled = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+                  if c not in wins and c in old]
+        for c in window_detect.CLASSES:
+            if c not in wins and c in old:
+                wins[c] = old[c]
+        if filled:
+            self.say(f"   （{'、'.join(filled)} 这次没认到 —— 先用上次的坐标 ✓）")
+        self._windows = wins
+        try:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(wins, ensure_ascii=False, indent=1),
                          encoding="utf-8")

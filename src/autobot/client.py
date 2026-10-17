@@ -411,7 +411,7 @@ class BotClient:
         self.press([key], what="重扫扫描器")
         return True
 
-    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 2.5) -> bool:
+    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 4.0) -> bool:
         """菜单已弹出 -> **OCR 读文字**挑一项点掉 ✓（菜单模板退休 ✗ 治"模板过期" ✓）
 
         :param x, y: 刚才右键的点（画面坐标 ✓）—— 菜单就在它附近 ✓
@@ -509,6 +509,7 @@ class BotClient:
                 time.sleep(0.5)
                 continue
             time.sleep(0.15)
+        self.say("  菜单里没读到「跃迁…」项 ✗（菜单没弹出来 / 被挡了？）")
         return False
 
     def warp_to_anomaly(self, rec_or_row) -> bool:
@@ -533,6 +534,14 @@ class BotClient:
             human_pause(self.rng, (0.25, 0.5))
             self.say("右键 -> 找「跃迁至…」（默认距离 ✓）…")
             from .actions import right_click_row
+            right_click_row(self.client, self.km(), row, rng=self.rng)
+            if self.click_menu_text(x=cx, y=cy, pick="warp_default"):
+                return True
+            # 没读到菜单 ✗ -> Esc 收掉，右键**再来一次** ✓
+            #（实测：菜单偶尔没画出来/没拍到 ✗ 一次就放弃太亏 ✓）
+            self.press(["esc"])
+            human_pause(self.rng, (0.3, 0.6))
+            self.say("再试一次：重开菜单 ✓")
             right_click_row(self.client, self.km(), row, rng=self.rng)
             return self.click_menu_text(x=cx, y=cy, pick="warp_default")
 

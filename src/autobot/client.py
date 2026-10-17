@@ -382,6 +382,23 @@ class BotClient:
             self._right_click_at(cx, cy)
             return self.click_menu_text(x=cx, y=cy, pick="orbit")
 
+    def lock_and_attack(self, row_rec: dict) -> bool:
+        """锁定那一行（**总览里单击 = 锁定** ✓）-> 按无人机攻击键 ✓
+
+        用户："如果无人机空闲，则需要主动锁定，然后派出无人机攻击" ✓
+        （重复无害：已锁的再点一下不占槽 ✓ 目标被打死时锁自动消失 ✓）
+        """
+        b = row_rec["框"]
+        row = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
+                      bottom=(b[1] + b[3]) // 2 + 6, x1=b[0], x2=b[2])
+        with self.focus():
+            human_pause(self.rng, (0.15, 0.3))
+            click_row(self.client, self.km(), row, rng=self.rng)   # 单击 = 锁定 ✓
+        key = str(getattr(self.settings, "无人机攻击", "f") or "")
+        if key:
+            self.press([key], what="无人机攻击")
+        return True
+
     def friendly_window_box(self) -> tuple:
         """「友军」窗的整框（画面坐标 ✓）—— 认不到会刷新一次再试 ✓"""
         box = self.windows().get("friendly")
@@ -848,7 +865,7 @@ class BotClient:
 
     def watch(self, seconds: float, *, what: str, red_interval: float | None = None,
               mod_check=None, on_mod_off=None, mod_interval: float | None = None,
-              stop_when=None) -> str:
+              stop_when=None, tick=None) -> str:
         """等 ``seconds`` 秒，**顺便一直盯着** ✓ -> ``"done"`` / ``"red"`` / ``"cancelled"``
 
         * 每 ``red_interval`` 秒看一次本地（红名 -> 立刻返回 ``"red"`` ✓）
@@ -858,6 +875,8 @@ class BotClient:
         * 给了 ``stop_when`` 就每 6 秒问一次"结束了吗" ✓ —— 返回 True 就**提前收工** ✓
           （用户："何时停止刷怪也没有检测啊" ✓ —— 判据 = 「刷怪」窗读不到怪了 ✓；
           **至少 20 秒后**才许判结束 ✗ —— 防落地瞬间窗口还没刷出来就误判 ✓）
+        * 给了 ``tick`` 就每 6 秒顺手跑一下 ✓（刷怪用它在"无人机空闲"时
+          主动锁定 + 派机攻击 ✓；不动键鼠的轮次它自己会跳过 ✓）
         * 设了 :attr:`should_stop` 且它返回 ``True`` -> 立刻返回 ``"cancelled"`` ✓
         """
         if red_interval is None:
@@ -869,6 +888,7 @@ class BotClient:
         t_mod = t0 + mod_interval
         t_log = t0 + 30
         t_stop = t0 + 20.0                       # 至少 20 秒后才许判"结束" ✓
+        t_tick = t0 + 6.0                        # 顺手动作（补锁之类 ✓）
         self.say(f"等 {seconds:g} 秒（{what}）—— 期间每 {red_interval:g} 秒看一眼本地 ✓")
         while True:
             if self.should_stop is not None and self.should_stop():
@@ -878,6 +898,12 @@ class BotClient:
             left = t0 + seconds - now
             if left <= 0:
                 return "done"
+            if tick is not None and now >= t_tick:
+                t_tick = now + 6.0
+                try:
+                    tick()
+                except Exception as exc:
+                    self.say(f"⚠️ 顺手动作失败（{exc}）—— 稍后再试")
             if stop_when is not None and now >= t_stop:
                 t_stop = now + 6.0
                 try:

@@ -155,7 +155,17 @@ class RatFlow(Flow):
         except Exception as exc:
             bot.say(f"环绕没成（{exc}）—— 继续 ✓（不影响打怪 ✓）")
 
-        # ---- ⑤ 放无人机（+ ⑥ 攻击装备）----
+        # ---- ⑤ 先锁定第一只 -> 放无人机（+ ⑥ 攻击装备）----
+        #（放出来的无人机会打**已锁定**的那只 ✓；不锁它们就发呆 ✗）
+        try:
+            rows0 = bot.spawn_rows()
+            if rows0:
+                bot.say(f"先锁定：{rows0[0]['距离']} {rows0[0]['文本'][:20]} ✓")
+                bot.lock_and_attack(rows0[0])
+            else:
+                bot.say("刷怪窗还没怪 —— 先放无人机（波次来了会自动锁 ✓）")
+        except Exception as exc:
+            bot.say(f"先锁定没成（{exc}）—— 继续 ✓")
         bot.launch_drones()
         atk = list(_s(bot, "攻击装备", ()))
         if atk and not args.no_attack:
@@ -171,6 +181,31 @@ class RatFlow(Flow):
             bot.ensure_modules(_defense_keys(bot), what="防御装备（掉了重开）")
 
         empty_since = 0.0
+        last_engage = 0.0
+        last_count = 0
+
+        def engage_keeper() -> None:
+            """**无人机空闲就主动锁定 + 派它们打** ✓
+
+            用户："如果无人机空闲，则需要主动锁定，然后派出无人机攻击" ✓
+            触发：① 怪"从无到有"（新一波来了 —— 空闲的无人机不会自己上 ✗）
+                  ② 有怪但 ≥30 秒没管过（锁可能掉了 ✓ 补一发 ✓）
+            （不满足就什么都不做 ✓ —— 不做无脑周期点击 ✗）
+            """
+            nonlocal last_engage, last_count
+            try:
+                rows = bot.spawn_rows()
+            except Exception:
+                return
+            now = time.monotonic()
+            new_wave = bool(rows) and last_count == 0
+            stale = bool(rows) and (now - last_engage) > 30.0
+            last_count = len(rows)
+            if not (new_wave or stale):
+                return
+            bot.say(f"   锁定第一只怪 + 派机攻击（{'新一波' if new_wave else '补锁'} ✓）")
+            bot.lock_and_attack(rows[0])
+            last_engage = time.monotonic()
 
         def all_done() -> bool:
             """打完的判据（**用户拍板 ✓**）：**刷怪窗连续空 20 秒** = 刷完了 ✓
@@ -196,7 +231,7 @@ class RatFlow(Flow):
             return False
 
         why = bot.watch(args.farm, what="打怪", mod_check=defense_off,
-                        on_mod_off=reopen, stop_when=all_done)
+                        on_mod_off=reopen, stop_when=all_done, tick=engage_keeper)
         if why == "cancelled":
             return "cancelled"
         if why == "red":

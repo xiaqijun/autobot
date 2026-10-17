@@ -60,11 +60,20 @@ def load_model(path: str | Path | None = None):
     return YOLO(str(p))
 
 
+LOW_CONF = {"friendly": 0.05}
+"""个别类**放低门槛** ✓ —— 友军窗的样子模型还没学牢 ✗
+
+实测：conf 0.35 时友军的置信度只有 ~0.08（认不到 ✗），放到 0.08 才出来 ✓。
+先低门槛捞着用 ✓；等样本攒够重训之后，这条可以删掉 ✓
+"""
+
+
 def find_windows(model=None, img=None, *, conf: float = 0.35, imgsz: int = 960,
                  client=None) -> dict:
     """在画面上找窗口 -> ``{类名: (x1, y1, x2, y2)}`` ✓
 
     同一类只取**置信度最高**的那个框 ✓（"总览"在画面上只有一个 ✓）。
+    门槛**每类可不同** ✓（见 :data:`LOW_CONF` ✓）
     """
     if img is None:
         if __package__ in (None, ""):           # 被当脚本跑（子进程 ✓）
@@ -85,12 +94,15 @@ def find_windows(model=None, img=None, *, conf: float = 0.35, imgsz: int = 960,
         img = grab_frame(client).image
     if model is None:
         model = load_model()
-    res = model.predict(img, conf=conf, imgsz=imgsz, device="cpu", verbose=False)[0]
+    low = min([conf] + list(LOW_CONF.values()))
+    res = model.predict(img, conf=low, imgsz=imgsz, device="cpu", verbose=False)[0]
     best: dict = {}
     for b in res.boxes:
         c = int(b.cls)
         name = res.names[c] if isinstance(res.names, dict) else str(c)
         cf = float(b.conf)
+        if cf < LOW_CONF.get(name, conf):      # 每类各自的门槛 ✓（友军 0.05 ✓ 其余 0.35 ✓）
+            continue
         xyxy = tuple(int(v) for v in b.xyxy[0].tolist())
         if name not in best or cf > best[name][0]:
             best[name] = (cf, xyxy)

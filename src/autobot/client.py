@@ -339,6 +339,7 @@ class BotClient:
             return any(k in raw for k in ("距离", "名字", "类型", "没有发现任何东西"))
 
         rows, raw = _read(box)
+        self._last_friendly_raw = raw
         if rows or _looks_like_friendly(raw):
             return rows
         old = None
@@ -351,6 +352,7 @@ class BotClient:
         if old and tuple(old) != tuple(box):
             self.say("   （刚才那个「友军」框不像友军窗 —— 换上次存的坐标再读一遍 ✓）")
             rows2, raw2 = _read(old)
+            self._last_friendly_raw = raw2
             if rows2 or _looks_like_friendly(raw2):
                 return rows2
         return rows
@@ -546,8 +548,10 @@ class BotClient:
                 return False
             cand = [r for r in frows if "星门" not in r["文本"]]
             if not cand:
-                self.alarm(f"友军窗里没读到建筑（星门跳过 {len(frows)} 条 ✗）"
-                           f"—— **手动跳** ✗")
+                if frows:
+                    self.alarm(f"友军窗里只有星门（{len(frows)} 条 ✗）—— **手动跳** ✗")
+                else:
+                    self.alarm("友军窗里是空的（一条都没读到 ✗）—— **手动跳** ✗")
                 return False
             r0 = cand[0]
             b = r0["框"]
@@ -698,7 +702,15 @@ class BotClient:
             elif frows:
                 self.say(f"   友军/安全建筑：只读到星门（{len(frows)} 条 ✓）")
             else:
-                self.say("   友军/安全建筑：友军窗里没读到条目 ✓（空窗 / 没认到窗 ✓）")
+                raw = str(getattr(self, "_last_friendly_raw", ""))
+                if "没有发现任何东西" in raw:
+                    self.say("   友军/安全建筑：**友军窗是空的** ✓"
+                             "（窗里写着「没有发现任何东西」—— 附近没有友军/建筑 ✓）")
+                elif raw:
+                    self.say(f"   友军/安全建筑：读到的框**不像友军窗** ✗"
+                             f"（读到的是：{raw[:30]}）")
+                else:
+                    self.say("   友军/安全建筑：友军窗里**一个字都没读到** ✗（被挡住了？）")
         except Exception as exc:
             self.say(f"   友军/安全建筑：看不了（{exc}）")
 

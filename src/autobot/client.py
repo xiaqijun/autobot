@@ -243,15 +243,51 @@ class BotClient:
         )
 
     def enemies_in_local(self) -> list:
-        """本地名单里的红名 -> ``[(y1, y2, 红像素数), ...]``（``[]`` = 没有 ✓）"""
+        """本地名单里的红名 -> ``[(y1, y2, 红像素数), ...]``（``[]`` = 没有 ✓）
+
+        区域取 **YOLO 认到的「本地」窗** ✓ —— 窗口挪到哪就读哪 ✓
+        （老坐标是"一扇总览翻页"时代量的 ✗ —— 和友军蓝条是同一颗钉子 ✓）。
+        认不到本地窗才退回 ``settings.本地区域`` ✗（老布局兜底 ✓）。
+
+        窗口**顶部那块 chrome 挖掉** ✗（标签栏 + 人数/小人图标 ✓）：
+        有人进本地频道时，人数旁边的小人图标会**闪成橙红色** ✗ ——
+        像素颜色和红名图标几乎一样 —— 不挖掉就会"假红名"报警 ✗（实测撞过 ✓）。
+        """
+        box = None
+        try:
+            box = self.windows().get("local")
+        except Exception:
+            pass
         region = getattr(self.settings, "本地区域", tint.LOCAL_REGION)
+        chrome = 0
+        if box:
+            x1, y1, x2, y2 = box
+            region = (x1 + 4, y1 + 4, x2 - 4, y2 - 4)
+            chrome = 58                    # 相对窗口顶：标签栏 + 计数闪图都在上面 ✗
         img = self.grab()
         t, (x1, y1, _x2, _y2) = tint.tint_of(img, region, "red")
+        if chrome:
+            t[:chrome, :] = False
         return tint.enemy_rows(t, y1)
 
     def blue_overview(self) -> tuple[list, tuple]:
-        """总览里蓝色底纹的行 -> ``([(y1, y2, 占比), ...], 区域)`` ✓"""
-        region = getattr(self.settings, "总览区域", tint.DEFAULT_REGION)
+        """**友军窗**里蓝色底纹的行 -> ``([(y1, y2, 占比), ...], 区域)`` ✓
+
+        区域取 **YOLO 认到的「友军」窗** ✓ —— 窗口挪到哪就读哪 ✓。
+        认不到友军窗才退回 ``settings.总览区域`` ✗（老布局兜底 ✓）：
+        窗口从"一扇总览翻页"拆成独立小窗之后，老坐标框的还是以前那块地方 ✗
+        （用户："友军建筑不识别蓝条了" ✓ 就是撞的这颗钉子 ✓）。
+        """
+        box = None
+        try:
+            box = self.windows().get("friendly")
+        except Exception:
+            pass
+        if box:
+            x1, y1, x2, y2 = box
+            region = (x1 + 4, y1 + 4, x2 - 4, y2 - 4)   # 去掉窗框那几像素 ✓
+        else:
+            region = getattr(self.settings, "总览区域", tint.DEFAULT_REGION)
         img = self.grab()
         t, (x1, y1, x2, y2) = tint.tint_of(img, region, "blue")
         return tint.blue_rows(t, y1, x2 - x1), (x1, y1, x2, y2)
@@ -563,13 +599,13 @@ class BotClient:
             self.say(f"   装备#{i + 1}  峰值 {d['peak']:>4d}px / 波动 {d['spread']:>3d}px  "
                      f"{'开着 ✓' if d['on'] else '关着'}   对应键 {d['key']}")
 
-        try:                                   # 友军 = 总览里**蓝色底纹的行** ✓（跑路用 ✓）
+        try:                                   # 友军 = 「友军」窗里**蓝色底纹的行** ✓（跑路用 ✓）
             blue, _region = self.blue_overview()
             if blue:
-                self.say(f"   友军/安全建筑：总览里有 {len(blue)} 条蓝色底纹的行（跑路的目标 ✓）")
+                self.say(f"   友军/安全建筑：友军窗里有 {len(blue)} 条蓝色底纹的行（跑路的目标 ✓）")
             else:
                 self.say("   友军/安全建筑：**没看到蓝色底纹**"
-                         "（总览切到「跃迁」页，或者那页上真没有 ✓）")
+                         "（友军窗上真没有？还是友军窗没认到 ✓）")
         except Exception as exc:
             self.say(f"   友军/安全建筑：看不了（{exc}）")
 

@@ -348,6 +348,10 @@ class Panel:
     def action_preflight(self) -> None:
         res = self.bot.preflight()
         self.q.put(("status", res))
+        try:                       # 顺手把「本地」也刷新 ✓（不再停在旧值上 ✗）
+            self.q.put(("local", self.bot.enemies_in_local()))
+        except Exception as exc:
+            self.post_log(f"⚠️ 顺手读本地失败（{exc}）")
 
     def action_read_list(self) -> None:
         rows = self.bot.read_anomalies()

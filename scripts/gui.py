@@ -252,7 +252,7 @@ class Panel:
         wins = res.get("windows") or {}
         got = [CLASS_CN.get(c, c) for c in CLASSES if c in wins]
         miss = [CLASS_CN.get(c, c) for c in CLASSES if c not in wins]
-        self.var_windows.set(f"{len(got)}/7：" + "、".join(got)
+        self.var_windows.set(f"{len(got)}/{len(CLASSES)}：" + "、".join(got)
                              + (f"    ✗ {'、'.join(miss)}" if miss else ""))
         rows = res.get("rows") or []
         keepers = res.get("keepers") or []

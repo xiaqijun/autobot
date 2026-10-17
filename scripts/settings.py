@@ -88,7 +88,8 @@
 
 # ============================ 窗口 ============================
 
-必开窗口 = ["scanner", "warpwin", "local", "safespot", "drones", "spawn", "friendly"]
+必开窗口 = ["scanner", "warpwin", "local", "safespot", "drones", "spawn", "friendly", "prod"]
+"""YOLO 应该认到的窗口 ✓ —— 「生产」(prod) 可有可无：它关着不算错 ✓ 开着就该认到 ✓"""
 """YOLO 应该认到的窗口 ✓
 
 少一个就说明：窗没开 / 被别的窗压住 / 布局变了（那就要重跑 mask.py + train.py ✓）

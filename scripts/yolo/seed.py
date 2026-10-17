@@ -42,18 +42,20 @@ IMAGES = YOLO_DIR / "images"
 LABELS = YOLO_DIR / "labels"
 SEEDED = YOLO_DIR / "seeded"
 
-CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones"]
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
+           "prod"]
 CLASS_CN = {"scanner": "扫描器", "warpwin": "跃迁窗口", "local": "本地(Local)",
             "spawn": "刷怪(总览)", "friendly": "友军(总览)", "safespot": "安全点",
-            "drones": "无人机"}
+            "drones": "无人机", "prod": "生产"}
 COLORS = [(0, 200, 255), (80, 220, 80), (255, 160, 60), (230, 90, 230),
-          (60, 200, 255), (255, 80, 120), (120, 255, 200)]
+          (60, 200, 255), (255, 80, 120), (120, 255, 200), (0, 90, 255)]
 
 ANCHORS = (
     # (关键词, 类名) —— **顺序就是优先级** ✓
     ("信号", "scanner"),
     ("刷怪", "spawn"),
     ("友军", "friendly"),
+    ("生产", "prod"),
     ("本地", "local"),
     ("军团", "local"),
     ("安全点", "safespot"),

@@ -27,9 +27,10 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 YOLO_DIR = _HERE.parent.parent / "ui_profiles" / "yolo"
 
-CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones"]
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
+           "prod"]
 """1 扫描器 / 2 跃迁窗口 / 3 本地(Local) / 4 刷怪(总览) / 5 友军(总览)
-6 安全点 / 7 无人机。"""
+6 安全点 / 7 无人机 / 8 生产（= 残骸来源 ✓ 加在最后，老样本标签不废 ✓）。"""
 
 VAL_EVERY = 5
 """每 5 张抽 1 张当验证集。"""

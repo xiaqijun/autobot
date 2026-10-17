@@ -665,15 +665,18 @@ class BotClient:
                if c in wins]
         missing = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
                    if c not in wins]
-        self.say(f"窗口 {len(got)}/7：" + "、".join(got))
+        self.say(f"窗口 {len(got)}/{len(window_detect.CLASSES)}：" + "、".join(got))
         if missing:
-            pages = {"刷怪(总览)", "友军(总览)"}
-            if set(missing) <= pages and (pages & set(got)):
-                self.say(f"   （没认到 {'、'.join(missing)} —— 那是**同一扇总览窗**的另一页，"
-                         f"一次只显示一页，很正常 ✓）")
+            if set(missing) <= {"生产（残骸）"}:
+                self.say("   （没认到「生产」—— 那扇窗关着很正常 ✓ 要看残骸时再开 ✓）")
             else:
-                self.say(f"⚠️ 没认到：{'、'.join(missing)}"
-                         f"（关着？被压住？布局变了要重跑训练 ✓）")
+                pages = {"刷怪(总览)", "友军(总览)"}
+                if set(missing) <= pages and (pages & set(got)):
+                    self.say(f"   （没认到 {'、'.join(missing)} —— 那是**同一扇总览窗**的另一页，"
+                             f"一次只显示一页，很正常 ✓）")
+                else:
+                    self.say(f"⚠️ 没认到：{'、'.join(missing)}"
+                             f"（关着？被压住？布局变了要重跑训练 ✓）")
 
         rows = self.read_anomalies()
         keepers = sorted((r for r in rows if r["keep"]),

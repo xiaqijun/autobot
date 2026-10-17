@@ -23,8 +23,8 @@
     3 findContours(RETR_CCOMP) -> **洞** = 窗口内部 ✓
        （框是闭环，洞就是窗口 —— 比直接拿外轮廓准得多 ✓）
     4 过滤：尺寸（滤假块/整屏）+ **底色占比 >= 50%**（太空和伪影过不了 ✓）
-    5 OCR 锚点命名（信号/刷怪/友军/本地/安全点/无人机/跃迁）
-    6 **三道闸**：正好 7 个 + 零重叠 + 每类都认到 -> 才写标签 ✓
+    5 OCR 锚点命名（信号/刷怪/友军/生产/本地/安全点/无人机/跃迁）
+    6 **三道闸**：7 或 8 个框（8 = 多一扇「生产」✓）+ 零重叠 + 每个框都认出名字 -> 才写标签 ✓
        任何一道不过 -> **不写** ✗（宁可人工补，也不写脏标签污染训练 ✓）
 """
 
@@ -66,16 +66,22 @@ RATIO_MIN = 50.0
 """框内底色占比低于它就丢掉（窗口 66~95% ✓ / 太空 0~12% ✗）。"""
 
 WANTED = 7
-"""应该正好这么多扇窗。"""
+"""基准窗数 —— 加上「生产」这第 8 扇也行 ✓（7 或 8 都收 ✓）。"""
 
-CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones"]
-"""必须和 train.py / label.py / detect.py 的**顺序完全一致** ✗（标签是按下标写的）"""
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
+           "prod"]
+"""必须和 train.py / label.py / detect.py 的**顺序完全一致** ✗（标签是按下标写的）
+
+「prod」（生产 = 残骸来源 ✓）是**第 8 类** —— **加在屁股后面** ✗：
+前 7 类的下标不变，老样本的标签不废 ✓（宁可序看着别扭，也不乱动下标 ✗）。
+"""
 
 ANCHORS = (
     # (关键词, 类名) —— 顺序即优先级 ✓
     ("信号", "scanner"),
     ("刷怪", "spawn"),
     ("友军", "friendly"),
+    ("生产", "prod"),
     ("本地", "local"),
     ("军团", "local"),
     ("安全点", "safespot"),
@@ -86,7 +92,7 @@ ANCHORS = (
 """**锚点必须写全** ✗：只写"无人机"会被扫描器列表里的"无人机小队"命中 ✗✓"""
 
 CN = {"scanner": "扫描器", "warpwin": "跃迁窗口", "local": "本地", "spawn": "刷怪",
-      "friendly": "友军", "safespot": "安全点", "drones": "无人机"}
+      "friendly": "友军", "safespot": "安全点", "drones": "无人机", "prod": "生产"}
 
 
 def interior_ratio(img, box) -> float:
@@ -202,11 +208,14 @@ def process(ocr: OcrClient, path: Path, *, draw: bool = False) -> tuple:
     named = name_boxes(ocr, img, good)
 
     reasons = []
-    if len(good) != WANTED:
-        reasons.append(f"抠到 {len(good)} 个框（要 {WANTED}）")
-    if len(named) != WANTED:
-        missing = [CN[c] for c in CLASSES if c not in named]
-        reasons.append(f"命名 {len(named)}/{WANTED}，缺 {'、'.join(missing)}")
+    if len(good) not in (WANTED, WANTED + 1):
+        reasons.append(f"抠到 {len(good)} 个框（要 7 或 8 —— 8 = 多一扇「生产」✓）")
+    missing = [CN[c] for c in CLASSES if c not in named
+               and not (c == "prod" and len(good) == WANTED)]   # 7 框样本缺「生产」正常 ✓
+    if missing:
+        reasons.append(f"命名 {len(named)} 个，缺 {'、'.join(missing)}")
+    if len(good) == WANTED + 1 and "prod" not in named:
+        reasons.append("抠到 8 个框但「生产」没认出来 ✗（标题被挡了？）")
     ov = overlaps(list(named.values()))
     if ov:
         reasons.append(f"有 {len(ov)} 对压边")
@@ -214,6 +223,8 @@ def process(ocr: OcrClient, path: Path, *, draw: bool = False) -> tuple:
     if not reasons:
         lines = []
         for c, name in enumerate(CLASSES):
+            if name not in named:               # 7 框样本没有「生产」✓
+                continue
             x1, y1, x2, y2 = named[name]
             lines.append("%d %.6f %.6f %.6f %.6f" % (
                 c, (x1 + x2) / 2 / w, (y1 + y2) / 2 / h,
@@ -225,7 +236,7 @@ def process(ocr: OcrClient, path: Path, *, draw: bool = False) -> tuple:
         MASKED.mkdir(parents=True, exist_ok=True)
         out = img.copy()
         palette = [(0, 200, 255), (80, 220, 80), (255, 160, 60), (230, 90, 230),
-                   (60, 200, 255), (255, 80, 120), (120, 255, 200)]
+                   (60, 200, 255), (255, 80, 120), (120, 255, 200), (0, 90, 255)]
         for c, name in enumerate(CLASSES):
             if name not in named:
                 continue
@@ -240,7 +251,7 @@ def process(ocr: OcrClient, path: Path, *, draw: bool = False) -> tuple:
 
     detail = "；".join(reasons) if reasons else \
         "OK " + " ".join(f"{CN[c]}{named[c][2]-named[c][0]}x{named[c][3]-named[c][1]}"
-                         for c in CLASSES)
+                         for c in CLASSES if c in named)
     if junk:
         detail += f"（丢 {len(junk)} 个底色占比 {min(r for _b, r in junk):.0f}% 的假块）"
     return not reasons, named, detail

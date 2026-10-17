@@ -37,10 +37,11 @@ PKG_DIR = Path(__file__).resolve().parent
 REPO_DIR = PKG_DIR.parents[1]
 YOLO_DIR = REPO_DIR / "ui_profiles" / "yolo"
 
-CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones"]
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
+           "prod"]
 CLASS_CN = {"scanner": "扫描器", "warpwin": "跃迁窗口", "local": "本地(Local)",
             "spawn": "刷怪(总览)", "friendly": "友军(总览)", "safespot": "安全点",
-            "drones": "无人机"}
+            "drones": "无人机", "prod": "生产（残骸）"}
 
 
 def latest_model() -> Path | None:

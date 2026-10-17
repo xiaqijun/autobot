@@ -40,10 +40,12 @@ ROOT = _HERE.parent.parent
 IMAGES = ROOT / "ui_profiles" / "yolo" / "images"
 LABELS = ROOT / "ui_profiles" / "yolo" / "labels"
 
-CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones"]
-CLASS_CN = ["扫描器", "跃迁窗口", "本地(Local)", "刷怪(总览)", "友军(总览)", "安全点", "无人机"]
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
+           "prod"]
+CLASS_CN = ["扫描器", "跃迁窗口", "本地(Local)", "刷怪(总览)", "友军(总览)", "安全点",
+            "无人机", "生产"]
 COLORS = [(0, 200, 255), (80, 220, 80), (255, 160, 60), (230, 90, 230), (60, 200, 255),
-          (255, 80, 120), (120, 255, 200)]
+          (255, 80, 120), (120, 255, 200), (0, 90, 255)]
 
 WIN = "yolo_label"
 MAX_W, MAX_H = 1720, 860

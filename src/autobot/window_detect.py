@@ -157,8 +157,24 @@ class _WindowServer:
             q: _queue.Queue = _queue.Queue()
 
             def _read() -> None:
+                # 服务器偶尔吐**非 JSON 的行** ✗（横幅/警告 ✗）——
+                # 一直读到"能 json.loads 起来"的那一行为止 ✓
+                # （老毛病：混进一行就卡死、只能退回慢兜底 ✗）
                 try:
-                    q.put(self._p.stdout.readline())
+                    while True:
+                        raw = self._p.stdout.readline()
+                        if not raw:
+                            q.put(None)              # 进程没了 ✗
+                            return
+                        s = raw.strip()
+                        if not s:
+                            continue
+                        try:
+                            json.loads(s)
+                        except ValueError:
+                            continue                 # 横幅/警告 -> 丢掉继续读 ✓
+                        q.put(s)
+                        return
                 except Exception:
                     q.put(None)
 
@@ -231,9 +247,18 @@ def _detect_once() -> dict:
 
 def _serve() -> int:
     """常驻模式：读一行 ``{"png": 路径}`` -> 回一行结果 ✓"""
+    import cv2
     import numpy as np                       # （serve 才用到 ✓ 主进程不碰 ✗）
 
-    model = load_model(None)
+    # 加载 torch/模型时 ultralytics 会往 **stdout** 打横幅 ✗ ——
+    # 可 stdout 是**协议通道** ✓（一行一个 JSON ✓），混进横幅客户端就解析不了 ✗。
+    # 加载期间把 stdout 引到 stderr ✓（加载完再还原 ✓）
+    real_out = sys.stdout
+    sys.stdout = sys.stderr
+    try:
+        model = load_model(None)
+    finally:
+        sys.stdout = real_out
     for line in sys.stdin:
         line = line.strip()
         if not line:

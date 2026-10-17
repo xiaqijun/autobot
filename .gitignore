@@ -39,4 +39,4 @@ ui_profiles/yolo/framed/
 ui_profiles/yolo/masked/
 
 # 工具缓存
-.ruff_cache/
+.ruff_cache/ui_profiles/yolo/*.txt

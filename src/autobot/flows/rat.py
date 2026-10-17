@@ -170,12 +170,43 @@ class RatFlow(Flow):
         def reopen() -> None:
             bot.ensure_modules(_defense_keys(bot), what="防御装备（掉了重开）")
 
-        def all_dead() -> bool:
-            """「刷怪」窗读不到怪 = 这一波打完 ✓（用户："何时停止刷怪也没有检测" ✓）"""
-            return bot.rat_count() == 0
+        site_id = str(target.get("ID") or "")
+        gone = 0
+        empty_since = 0.0
+
+        def all_done() -> bool:
+            """打完的判据（**怪有很多波次** ✗ 不能只看"没怪" ✗）：
+               ① 本站**从扫描器消失**（站点打完才消失 ✓）连中 3 次 ✓ —— 主判据 ✓
+               ② 兜底：「刷怪」窗**连续空 90 秒** ✓（波次间隙几秒~几十秒 ✗
+                  只有真没下文了才会空这么久 ✓）
+               「打怪秒数」留着当最终上限 ✓
+            """
+            nonlocal gone, empty_since
+            if not site_id:
+                return False
+            try:
+                ids = [str(r.get("ID")) for r in bot.read_anomalies()]
+                empty = bot.rat_count() == 0
+            except Exception:
+                return False
+            if site_id not in ids:
+                gone += 1
+                bot.say(f"   本轮扫描器里没有本站 ×{gone}/3 ✓")
+            else:
+                gone = 0
+            if empty:
+                if not empty_since:
+                    empty_since = time.monotonic()
+                    bot.say("   刷怪窗空了（可能只是波次间隙 ✗ 先记着 ✓）")
+                elif time.monotonic() - empty_since > 90.0:
+                    bot.say("   刷怪窗连续空 90 秒 ✓ —— 当打完了 ✓")
+                    return True
+            else:
+                empty_since = 0.0
+            return gone >= 3
 
         why = bot.watch(args.farm, what="打怪", mod_check=defense_off,
-                        on_mod_off=reopen, stop_when=all_dead)
+                        on_mod_off=reopen, stop_when=all_done)
         if why == "cancelled":
             return "cancelled"
         if why == "red":

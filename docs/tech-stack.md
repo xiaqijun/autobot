@@ -203,7 +203,7 @@ WGC 交付的是 BGRA，一帧 1920×1080×4 = **8.1MB**；
 **差 7 像素。** 原因：DWM 给无边框窗口留了一圈**不可见的调整边框**（用于拖拽缩放），
 它占位置但不显示；`GetWindowRect` 把它算进去了，DWM 扩展边框不算。
 
-验证方法（`scripts/measure_frame_origin.py`）：用 dxcam 的桌面图作基准
+验证方法（当时用一次性脚本量的 ✗ —— 脚本已在 2026-10-17 清理）：用 dxcam 的桌面图作基准
 （原点确定是屏幕 (0,0)），暴力搜索使两图差异最小的偏移：
 
 ```
@@ -364,10 +364,11 @@ WGC 在这方面的表现是**所有方案里最干净的**：
 | `screengrab.py` | 178 | WGC 按窗口抓屏，后台抓 + 零等待取帧 |
 | `cursor.py` | 48 | 指针位置读写 |
 
-测试：`tests/` 下 7 个文件、**227 个用例**（226 passed + 1 skipped，无 EVE 运行时跳过）。
+测试：`tests/` 下 **309 个用例**（308 passed + 1 skipped，无 EVE 运行时跳过 ✓ 2026-10-17）。
 
-辅助脚本（`scripts/`）：`shot.py` 抓帧留历史、`probe_view.py` 带网格的坐标探针、
-`probe_anchor.py` 锚点验证、`scan_ui.py` 标定与定位游戏内窗口。
+辅助脚本（`scripts/`）：`selftest.py` 真机自测、`verify_dxcam.py` 抓帧验证、
+`yolo/` 采样打标训练 ✓。老探针脚本（shot / probe_view / probe_anchor / scan_ui ✗）
+已在 2026-10-17 清理 —— git 历史里有 ✓。
 
 ### 待建
 
@@ -432,11 +433,8 @@ exefile.exe                        ← ★ 真正的游戏本体
 
 ### 配套工具
 
-```bash
-uv run python scripts/list_eve_clients.py
-```
-
-列出进程角色、游戏客户端窗口（含角色名与最小化状态）、以及可能造成遮挡的启动器窗口。
+客户端枚举逻辑在 `autobot.window.find_eve_clients` ✓（面板/预检都在用 ✓）；
+当时的 `scripts/list_eve_clients.py` 已清理 ✗（git 历史里有 ✓）。
 
 ## 十、待用户拍板
 

@@ -1,15 +1,19 @@
 # 实测验证报告
 
+> ⚠️ **本文是**实测过程**记录（2026-10-15 前后）**：里头的探针脚本
+> （`probe.py` / `test_interfaces.py` / `test_logs.py` / `bench_vision.py` / `scan_ui.py` … ✗）
+> 已在 2026-10-17 的清理里删除 —— 要复现请从 git 历史取
+> （`git show 13cd566~1:scripts/…` ✓）。现在的入口见下面的复现命令 ✓
+
 用真机验证 [`protocol.md`](protocol.md) 的每一条结论。
 设备：`VID_16C0&PID_0900`，厂商字符串 `JDKEY.CN`，产品字符串 `AutoKeyBoard`。
 
 复现命令：
 
 ```powershell
-uv run python scripts/probe.py          # 枚举接口 + 解析报文描述符
-uv run python scripts/test_interfaces.py  # 判断哪个接口是控制通道（全 0 报文，无害）
+uv run autobot info                       # 枚举接口 + 解析报文描述符 ✓
 uv run python scripts/selftest.py         # 键鼠功能自测（会真的动鼠标按键盘）
-uv run pytest -q                          # 协议层单元测试，不需要设备
+uv run pytest -q                          # 单元测试（309 ✓），不需要设备
 ```
 
 ---

@@ -1,7 +1,11 @@
 # 扫描器列表的键盘能力（实测）
 
+> ⚠️ **历史文档（留档 ✓）**：这是 2026-10-15 的探索 —— 后来流程走的是
+> **OCR 直读列表**那条线（v3 键盘套没上 ✓）。当时用的脚本
+> （`test_arrow_nav.py` / `test_keyboard_select.py` 等 ✗）已在 2026-10-17 清理，
+> 要翻出来：`git show 13cd566~1:scripts/…` ✓
+
 > 2026-10-15 实测。窗口 446x424，列表 35 条，可见约 10 行，行高 20px。
-> 脚本：`scripts/test_arrow_nav.py`、`scripts/test_keyboard_select.py`（都可复跑）。
 
 ## 为什么测这个
 

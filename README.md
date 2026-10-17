@@ -20,6 +20,9 @@ uv sync                  # 创建虚拟环境并装依赖
 uv run autobot info      # 查看设备接口，确认控制通道
 ```
 
+> 控制 EVE 的用法见 [`docs/flow.md`](docs/flow.md)：
+> `uv run python scripts/gui.py`（图形面板 ✓）或 `uv run python scripts/bot.py --check`（命令行预检 ✓）。
+
 ### 命令行
 
 ```powershell
@@ -130,18 +133,16 @@ autobot/
 │  ├─ jdkey.py                        驱动核心：报文构造 + 设备打开 + 键鼠 API
 │  ├─ human.py                        拟人化模型：轨迹规划、节奏、打字
 │  ├─ cursor.py                       光标位置读取（闭环定位用，Windows）
-│  └─ cli.py                          命令行工具
-├─ tests/
-│  ├─ test_protocol.py                协议层单元测试（69 项，不需要设备）
-│  └─ test_human.py                   拟人轨迹单元测试（20 项，不需要设备）
+│  ├─ cli.py                          命令行工具
+│  └─ client / ocr / vision / window / window_detect / actions / scanner / tint / hud …
+│                                     EVE 客户端层（窗口识别 / OCR / 键鼠编排 ✓ 见 docs/flow.md §十）
+├─ tests/                             309 项（协议层 + 客户端表面，不需要设备）
 ├─ scripts/
-│  ├─ probe.py                        枚举接口、解析 HID 报文描述符
-│  ├─ test_interfaces.py              判定哪个接口是控制通道（全 0 报文，无害）
 │  ├─ selftest.py                     真机功能自测（会真的动鼠标按键盘）
-│  ├─ test_move_to.py                 闭环绝对定位精度与耗时实测
-│  ├─ test_acceleration.py            指针加速曲线实测
-│  ├─ test_human_path.py              拟人轨迹可视化对比（ASCII 画轨迹）
-│  └─ test_report_rate.py             报文吞吐测量
+│  ├─ gui.py                          图形客户端（面板 —— 控制 EVE 用）
+│  ├─ bot.py                          命令行客户端（流程入口）
+│  └─ yolo/                           窗口识别：采样本 / 打标签 / 训练 / 验证
+│     （老探针脚本已在 2026-10-17 清理，git 历史里有）
 ├─ docs/
 │  ├─ protocol.md                     ★ 完整通信协议（逆向所得）
 │  ├─ reverse-engineering.md          逆向过程与证据（RVA、机器码、自证方法）
@@ -163,9 +164,9 @@ autobot/
 ## 测试
 
 ```powershell
-uv run pytest -q                          # 协议层单元测试，不需要设备
+uv run pytest -q                          # 单元测试（309 ✓），不需要设备
 uv run python scripts/selftest.py         # 真机自测（13 项，需插着设备）
-uv run python scripts/probe.py            # 查看设备接口与报文描述符
+uv run autobot info                       # 查看设备接口与报文描述符
 ```
 
 `selftest.py` 会真的移动鼠标、按键，并让测试窗口抢焦点；结束后会把光标移回原位。

@@ -313,7 +313,9 @@ def mouse(dev, buttons=0, dx=0, dy=0):
   单次报文最多 ±127 格，超过要自己拆成多条 ——
   ``JDKeyDevice.scroll()`` 已经处理了。
 
-  验证脚本：``scripts/test_wheel.py``（探路）和 ``scripts/test_scroll.py``（回归）。
+  验证脚本当年是 ``scripts/test_wheel.py`` / ``test_scroll.py``（**已清理** ✗ ——
+  git 历史 ``13cd566~1`` 里在 ✓）；现在的滚动回归有单元测试钉住：
+  ``tests/test_mouse_buttons.py`` ✓。
 - **无绝对坐标**：只能相对移动，要定位需自行读光标位置再算差值。
 - **无回读**：只能写，不能查询设备状态（如按键是否真的生效）。
 - **无按下/弹起分离**：键盘靠 `mode` + 超时控制时长，或 `MODE_NAKED` 手动弹起。

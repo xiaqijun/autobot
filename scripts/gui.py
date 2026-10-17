@@ -394,7 +394,7 @@ class Panel:
         if ok:
             self.post_log("✅ 跃迁指令已发 —— 别忘了「开防御装备」⚠")
         else:
-            self.post_log("❌ 没点到「跃迁至 0 m 内」—— 没跳 ✓")
+            self.post_log("❌ 没点到「跃迁至…」项 —— 没跳 ✓")
         self._refresh_modules()
 
     def action_escape(self) -> None:

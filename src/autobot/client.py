@@ -303,30 +303,57 @@ class BotClient:
         列表是「距离 | 名字 | 类型」三列，本来就按距离排好 ✓。
         「星门」行也照读 ✓ —— 跳不跳由调用方定（跑路挑建筑时会跳过 ✗）。
         表头 / 「没有发现任何东西」这些没有距离的行**自动滤掉** ✓。
+
+        **假框自愈** ✗：模型偶尔把别的东西认成「友军」窗（实测撞过 ✓）——
+        读出来既没有条目、又**不像**友军窗（没有 距离/名字/类型 这些字 ✗），
+        就换 ``windows.json`` 里**上次存的坐标**再读一遍 ✓。
         """
         box = self.friendly_window_box()
-        img = self.grab()
-        x1, y1 = box[0], box[1]
-        items = [(t, s, (b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1))
-                 for t, s, b in self.ocr.read(img, region=box)]
-        out = []
-        for row in anomalies.group_rows(items):
-            dist = ""
-            rest: list[str] = []
-            boxes: list = []
-            for text, _s, b in row:
-                t = text.strip()
-                if not dist and anomalies.DIST_RE.match(t.replace(" ", "")):
-                    dist = t
-                else:
-                    rest.append(t)
-                boxes.append(b)
-            if not dist:
-                continue                      # 表头 / 空窗提示 ✓
-            bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
-                  max(b[2] for b in boxes), max(b[3] for b in boxes))
-            out.append({"距离": dist, "文本": " ".join(rest), "y": bb[1], "框": bb})
-        return out
+
+        def _read(b) -> tuple[list, str]:
+            img = self.grab()
+            x1, y1 = b[0], b[1]
+            items = [(t, s, (bx[0] + x1, bx[1] + y1, bx[2] + x1, bx[3] + y1))
+                     for t, s, bx in self.ocr.read(img, region=tuple(b))]
+            raw = " ".join(t for t, _s, _bx in items)
+            rows = []
+            for row in anomalies.group_rows(items):
+                dist = ""
+                rest: list[str] = []
+                boxes: list = []
+                for text, _s, bx in row:
+                    t = text.strip()
+                    if not dist and anomalies.DIST_RE.match(t.replace(" ", "")):
+                        dist = t
+                    else:
+                        rest.append(t)
+                    boxes.append(bx)
+                if not dist:
+                    continue                      # 表头 / 空窗提示 ✓
+                bb = (min(bx[0] for bx in boxes), min(bx[1] for bx in boxes),
+                      max(bx[2] for bx in boxes), max(bx[3] for bx in boxes))
+                rows.append({"距离": dist, "文本": " ".join(rest), "y": bb[1], "框": bb})
+            return rows, raw
+
+        def _looks_like_friendly(raw: str) -> bool:
+            return any(k in raw for k in ("距离", "名字", "类型", "没有发现任何东西"))
+
+        rows, raw = _read(box)
+        if rows or _looks_like_friendly(raw):
+            return rows
+        old = None
+        try:
+            saved = json.loads((self.profile_dir / "yolo" / "windows.json")
+                               .read_text(encoding="utf-8"))
+            old = saved.get("friendly")
+        except Exception:
+            pass
+        if old and tuple(old) != tuple(box):
+            self.say("   （刚才那个「友军」框不像友军窗 —— 换上次存的坐标再读一遍 ✓）")
+            rows2, raw2 = _read(old)
+            if rows2 or _looks_like_friendly(raw2):
+                return rows2
+        return rows
 
     # ================= 动（输入 —— 自动置顶 ✓）=================
 

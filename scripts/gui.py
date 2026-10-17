@@ -147,7 +147,7 @@ class Panel:
             ("放无人机 ⚠", self.action_launch, True),
             ("收无人机 ⚠", self.action_recall, True),
             ("跃迁到最近老巢 ⚠", self.action_warp, True),
-            ("跑路（收机 + 安全点/蓝条）⚠", self.action_escape, True),
+            ("跑路（收机 + 安全点/友军建筑）⚠", self.action_escape, True),
             ("跑一轮 rat（演练）", self.action_rat_dry, False),
             ("跑一轮 rat（真做）⚠", self.action_rat_real, True),
         ]

@@ -518,9 +518,10 @@ class BotClient:
                 if abs(km - want_km) > 0.01:
                     continue      # **距离不正好相等 = 不点** ✗（防点到 10km 这种 ✗✗）
                 # 点击要落在**带 km/m 距离那块**上（背景行有时也有数字 ✗）
-                hit = (next((bx for t2, _s2, bx in row
+                # 注意解包：(by1, 文字, 框) —— y 在最前 ✗
+                hit = (next((bx for _y, t2, bx in row
                              if re.search(r"\d[\d.,]*\s*(km|m)", t2, re.I)), None)
-                       or next((bx for t2, _s2, bx in row
+                       or next((bx for _y, t2, bx in row
                                 if re.search(r"\d", t2)), None)
                        or row[0][2])
                 y_top = min(c[0] for c in row)

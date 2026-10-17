@@ -556,12 +556,11 @@ class BotClient:
         while time.monotonic() < deadline:
             view = grab_frame(self.client, settle=0.2)
             h, w = view.image.shape[:2]
-            # 菜单会**翻边** ✓（贴屏幕右边就往左弹、贴下边就往上弹 ✓）——
-            # OCR 区域挑**有地方的那一侧** ✓（友军窗贴在右下角，就靠这个 ✓）
-            if x > w - 520:
-                rx0, rx1 = max(0, x - 470), min(w, x + 12)
-            else:
-                rx0, rx1 = max(0, x - 12), min(w, x + 470)
+            # X 方向**两边都罩** ✗：菜单到底往哪侧开，「贴边必翻转」的猜测
+            # 已经坑过一次了 ✗（实测：残骸菜单在生产窗右边照常往右开 ✗，
+            # 而我们只罩了左边 -> 整个「环绕（60km）」没扫到 ✗ 四遍全空 ✗）。
+            # 两边都扫 = 多花 ~1 秒 OCR，换永不漏菜单 ✓
+            rx0, rx1 = max(0, x - 470), min(w, x + 470)
             if y > h - 440:
                 ry0, ry1 = max(0, y - 390), min(h, y + 44)
             else:

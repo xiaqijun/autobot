@@ -997,7 +997,7 @@ class BotClient:
         * 设了 :attr:`should_stop` 且它返回 ``True`` -> 立刻返回 ``"cancelled"`` ✓
         """
         if red_interval is None:
-            red_interval = float(getattr(self.settings, "红名检查间隔", 5.0))
+            red_interval = float(getattr(self.settings, "红名检查间隔", 1.0))
         if mod_interval is None:
             mod_interval = float(getattr(self.settings, "装备复查秒数", 60.0))
         t0 = time.monotonic()

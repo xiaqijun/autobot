@@ -8,7 +8,7 @@
     按钮区   **只读按钮**（预检、读名单、看本地）随便点 ✓
              **⚠ 动作按钮**（开装备、放/收无人机、跃迁、跑路）真动键鼠 —— 默认要确认 ✓
              **流程按钮**（跑一轮 rat：演练 / 真做）
-             **本地监视**开关（每 5 秒看一眼，有红名就报警 ✓）
+             **本地监视**开关（每 1 秒看一眼，有红名就报警 ✓）
     日志区   什么都会打在这儿（包了 stdout ✓ —— 连按键脚本的 "✓ alt+f1" 都看得到 ✓）
 
 规矩（和命令行客户端完全一致 ✓）
@@ -163,7 +163,7 @@ class Panel:
         # ---- 开关行 ----
         row = tk.Frame(root, bg="#101418")
         row.pack(fill="x", **pad)
-        self.monitor_btn = tk.Button(row, text="开始盯本地（每 5 秒）", font=FONT,
+        self.monitor_btn = tk.Button(row, text="开始盯本地（每 1 秒）", font=FONT,
                                      command=self.toggle_monitor)
         self.monitor_btn.pack(side="left", padx=3)
         self.confirm_var = tk.BooleanVar(value=True)
@@ -338,7 +338,7 @@ class Panel:
         self.stop_event.set()
         if self.monitor_on:
             self.monitor_on = False
-            self.monitor_btn.config(text="开始盯本地（每 5 秒）")
+            self.monitor_btn.config(text="开始盯本地（每 1 秒）")
             self.post_log("本地监视：停 ✓")
         if self.busy:
             self.post_log("✗ 已请求停止 —— **等当前这一步走完**就退 ✓"
@@ -431,7 +431,7 @@ class Panel:
     def toggle_monitor(self) -> None:
         if self.monitor_on:
             self.monitor_on = False
-            self.monitor_btn.config(text="开始盯本地（每 5 秒）")
+            self.monitor_btn.config(text="开始盯本地（每 1 秒）")
             self.post_log("本地监视：停 ✓")
             return
         if not self._ensure_bot():

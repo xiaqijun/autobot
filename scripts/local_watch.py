@@ -1,6 +1,6 @@
 """盯本地(Local)名单：出现红名就**收无人机 + 报警**。
 
-    uv run python scripts/local_watch.py                  # 默认每 5 秒看一次
+    uv run python scripts/local_watch.py                  # 默认每 1 秒看一次
     uv run python scripts/local_watch.py --interval 3
     uv run python scripts/local_watch.py --once           # 只看一次就退出
     uv run python scripts/local_watch.py --no-recall      # 只报警，不动游戏
@@ -82,7 +82,7 @@ def alarm(text: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="盯本地名单，出现红名就收无人机 + 报警")
-    ap.add_argument("--interval", type=float, default=5.0,
+    ap.add_argument("--interval", type=float, default=1.0,
                     help="每几秒看一次（默认 5）")
     ap.add_argument("--region", type=fc.parse_region, default=fc.LOCAL_REGION,
                     help=f"本地名单区域 x1,y1,x2,y2（默认 {fc.LOCAL_REGION}）")

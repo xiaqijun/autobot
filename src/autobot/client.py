@@ -405,6 +405,29 @@ class BotClient:
         text = "".join(t for t, _s, _b in items).replace(" ", "")
         return "环绕中" in text
 
+    def hostiles_on_grid(self) -> int | None:
+        """「敌对」总览窗里有几行 ✓（``None`` = 没建窗没标定 ✓ 跳过 ✓）
+
+        用户："要不要加个敌对总览检测框" ✓ —— 行数 >0 = 人到你脸上了 ✗。
+        空窗（"没有发现任何东西"）-> 0 ✓；读失败 -> None（跳过不误报 ✓）
+        """
+        box = getattr(self.settings, "敌对视窗区域", ())
+        if not box or len(box) != 4:
+            return None
+        try:
+            items = self.ocr.read(self.grab(),
+                                  region=tuple(int(v) for v in box))
+        except Exception:
+            return None
+        text = "".join(t for t, _s, _b in items).replace(" ", "")
+        if "没有发现任何东西" in text:
+            return 0
+        rows = 0
+        for t, _s, _b in items:
+            if anomalies.DIST_RE.match(t.strip().replace(" ", "")):
+                rows += 1          # 有距离样式的行 = 有东西 ✓（表头不算 ✗）
+        return rows
+
     def is_warping(self) -> bool:
         """船在不在跃迁中 ✓（和「环绕中」同一块 HUD 状态区 ✓ 找「跃迁」✓）
 
@@ -1034,6 +1057,7 @@ class BotClient:
         t_log = t0 + 30
         t_stop = t0 + 20.0                       # 至少 20 秒后才许判"结束" ✓
         t_tick = t0 + 6.0                        # 顺手动作（补锁之类 ✓）
+        t_hostile = t0 + 2.0                     # 敌对总览窗（没建窗就自动跳过 ✓）
         self.say(f"等 {seconds:g} 秒（{what}）—— 期间每 {red_interval:g} 秒看一眼本地 ✓")
         while True:
             if self.should_stop is not None and self.should_stop():
@@ -1043,6 +1067,15 @@ class BotClient:
             left = t0 + seconds - now
             if left <= 0:
                 return "done"
+            if now >= t_hostile:
+                t_hostile = now + float(getattr(self.settings, "敌对检查间隔", 5.0))
+                try:
+                    n = self.hostiles_on_grid()
+                except Exception:
+                    n = None
+                if n:
+                    self.alarm(f"⚠️ 敌对总览里有人了（{n} 行）—— **立刻跑** ✗")
+                    return "red"                 # 和本地红名同款待遇：跑路 ✓
             if tick is not None and now >= t_tick:
                 t_tick = now + 6.0
                 try:

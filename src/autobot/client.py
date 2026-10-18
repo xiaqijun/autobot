@@ -405,6 +405,20 @@ class BotClient:
         text = "".join(t for t, _s, _b in items).replace(" ", "")
         return "环绕中" in text
 
+    def is_warping(self) -> bool:
+        """船在不在跃迁中 ✓（和「环绕中」同一块 HUD 状态区 ✓ 找「跃迁」✓）
+
+        跑路用：点完菜单还得**确认真起跳了** ✗（用户："跑路时做好朝向" ✓ ——
+        朝没朝对看结果最实在 ✓：状态区出现「跃迁中」= 真的走了 ✓）
+        """
+        x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
+        try:
+            items = self.ocr.read(self.grab(), region=(x1, y1, x2, y2))
+        except Exception:
+            return False
+        text = "".join(t for t, _s, _b in items).replace(" ", "")
+        return "跃迁" in text
+
     def orbit_first(self) -> bool:
         """环绕：**有残骸绕残骸** ✗，没有就绕**第一只怪** ✓（环绕距离用游戏默认 ✓）
 
@@ -887,11 +901,23 @@ class BotClient:
         self.wait_drones_aboard(timeout=45.0)
 
         def warp_row(row: ScanRow) -> bool:
-            """右键这一行 -> 读文字点「跃迁至 0 m 内」✓"""
+            """右键这一行 -> 读文字点「跃迁至 0m」✓ -> **确认「跃迁中」** ✓"""
             cx = (row.x1 + row.x2) // 2
             cy = (row.top + row.bottom) // 2
             self._right_click_at(cx, cy)
-            return self.click_menu_text(x=cx, y=cy, pick="warp_0m")
+            if not self.click_menu_text(x=cx, y=cy, pick="warp_0m"):
+                return False
+            # 点了得**真跳** ✗（"做好朝向"看结果 ✓）：状态区 1~8 秒内应出现「跃迁中」
+            for _ in range(8):
+                time.sleep(1.0)
+                try:
+                    if self.is_warping():
+                        self.say("   ✅ 状态确认：**跃迁中** ✓ 船真走了 ✓")
+                        return True
+                except Exception:
+                    break
+            self.say("   ⚠️ 点完了但没看到「跃迁中」—— 当没跳成 ⚠")
+            return False
 
         with self.focus():
             human_pause(self.rng, (0.2, 0.4))

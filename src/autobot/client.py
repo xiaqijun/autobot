@@ -602,7 +602,7 @@ class BotClient:
         human_click(self.km(), rng=self.rng)
         human_pause(self.rng, (0.2, 0.4))
 
-    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 12.0) -> bool:
+    def click_menu_text(self, *, x: int, y: int, pick: str, timeout: float = 25.0) -> bool:
         """菜单已弹出 -> **OCR 读文字**挑一项点掉 ✓（菜单模板退休 ✗ 治"模板过期" ✓）
 
         :param x, y: 刚才右键的点（画面坐标 ✓）—— 菜单就在它附近 ✓
@@ -626,11 +626,16 @@ class BotClient:
         while time.monotonic() < deadline:
             view = grab_frame(self.client, settle=0.2)
             h, w = view.image.shape[:2]
-            # X 方向**两边都罩** ✗：菜单到底往哪侧开，「贴边必翻转」的猜测
-            # 已经坑过一次了 ✗（实测：残骸菜单在生产窗右边照常往右开 ✗，
-            # 而我们只罩了左边 -> 整个「环绕（60km）」没扫到 ✗ 四遍全空 ✗）。
-            # 两边都扫 = 多花 ~1 秒 OCR，换永不漏菜单 ✓
-            rx0, rx1 = max(0, x - 470), min(w, x + 470)
+            # 区域**按阶段给窄的** ✗（实测这台机 OCR 一次要 3~10 秒 ✗ 大区域养不起 ✗）：
+            #   ① 还没悬停：只看菜单**第一层**那一竖条（点右侧一拃宽 ✓ ~2 秒 ✓）
+            #   ② 悬停之后：只看**子菜单**那一竖条（左边第一层不用再看了 ✓）
+            # 实测菜单开在**点击点右侧**（左边缘 ≈ 点击+30px ✓）；
+            # 贴屏幕右边缘的菜单也是"往右尽力开"（左边缘 ≈ 点击-20px ✓）——
+            # 所以第一层从 x-20 起就够 ✓ 子菜单在 x+225~+435 之间 ✓
+            if sub_tries:
+                rx0, rx1 = max(0, x + 180), min(w, x + 580)
+            else:
+                rx0, rx1 = max(0, x - 20), min(w, x + 300)
             if y > h - 440:
                 ry0, ry1 = max(0, y - 390), min(h, y + 44)
             else:

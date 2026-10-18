@@ -724,6 +724,7 @@ class BotClient:
                 _t, flat, xl, xr, ymid = cands[0]
                 human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
                               tolerance=5, rng=self.rng)
+                self.km().move_to(*self.client.to_screen((xl + xr) // 2, ymid))
                 human_click(self.km(), rng=self.rng)
                 time.sleep(self.rng.uniform(0.35, 0.85))
                 self.say(f"  菜单点中：{flat!r} ✓")
@@ -739,7 +740,11 @@ class BotClient:
                 self.say("  直项里没有 —— **悬停**带 ▶ 的那一项，等子菜单 ✓")
                 human_move_to(self.km(), *self.client.to_screen((xl + xr) // 2, ymid),
                               tolerance=5, rng=self.rng)
-                time.sleep(0.6)
+                # **稳住爪子** ✗：拟人移动的收尾有 1~5px 抖动 ✗ ——
+                # 实测：停在菜单项**边缘**上会开一下又收 ✗（用户："鼠标在里面闪" ✓），
+                # 抓帧永远抓到"收着"的瞬间 ✗。补一记精确落点（闭环 ≤2px ✓）
+                self.km().move_to(*self.client.to_screen((xl + xr) // 2, ymid))
+                time.sleep(0.7)
                 continue
             time.sleep(0.15)
         if pick == "warp_default":

@@ -415,7 +415,7 @@ class BotClient:
 
         if self.is_orbiting():
             self.say("检查：**已经在环绕了** ✓ —— 不重复下令 ✓"
-                     "（用户："在环绕就不需要其他操作" ✓）")
+                     "（用户：在环绕就不需要其他操作 ✓）")
             return True
         target = ""
         row_rect = None

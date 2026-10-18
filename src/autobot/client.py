@@ -640,7 +640,20 @@ class BotClient:
                 ry0, ry1 = max(0, y - 390), min(h, y + 44)
             else:
                 ry0, ry1 = max(0, y - 44), min(h, y + 390)
-            items = self.ocr.read(view.image, region=(rx0, ry0, rx1, ry1))
+            items_raw = None
+            # **放大再 OCR** ✗：菜单字太小，实测数字 **7 会认成 5** ✗
+            #（"点中 50km内"结果船跳了 70 ✗ 的血案 ✓）。
+            # 截出来放大 1.5 倍再识别 ✓ 坐标除回去 ✓
+            zoom = 1.5
+            sub = view.image[ry0:ry1, rx0:rx1]
+            if sub.size:
+                big = cv2.resize(sub, None, fx=zoom, fy=zoom,
+                                 interpolation=cv2.INTER_CUBIC)
+                items = [(t, s, (int(b[0] / zoom), int(b[1] / zoom),
+                                 int(b[2] / zoom), int(b[3] / zoom)))
+                         for t, s, b in self.ocr.read(big)]
+            else:
+                items = []
             if getattr(self, "_menu_shot_n", 0) < 6:      # 诊断落盘：每次会话最多六张 ✓
                 n = getattr(self, "_menu_shot_n", 0) + 1
                 self._menu_shot_n = n

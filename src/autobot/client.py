@@ -623,19 +623,26 @@ class BotClient:
 
         deadline = time.monotonic() + timeout
         sub_tries = 0                            # 「跃迁至▶」悬停过几次（最多 2 次 ✓）
+        p1_flip_tried = False                    # 第一层是否已换过另一侧 ✓
         while time.monotonic() < deadline:
             view = grab_frame(self.client, settle=0.2)
             h, w = view.image.shape[:2]
-            # 区域**按阶段给窄的** ✗（实测这台机 OCR 一次要 3~10 秒 ✗ 大区域养不起 ✗）：
-            #   ① 还没悬停：只看菜单**第一层**那一竖条（点右侧一拃宽 ✓ ~2 秒 ✓）
-            #   ② 悬停之后：只看**子菜单**那一竖条（左边第一层不用再看了 ✓）
-            # 实测菜单开在**点击点右侧**（左边缘 ≈ 点击+30px ✓）；
-            # 贴屏幕右边缘的菜单也是"往右尽力开"（左边缘 ≈ 点击-20px ✓）——
-            # 所以第一层从 x-20 起就够 ✓ 子菜单在 x+225~+435 之间 ✓
+            # 区域**按阶段给窄的** ✗（这台机 OCR 一次要几秒 ✗ 大区域养不起 ✗）：
+            #   ① 还没悬停：只看菜单**第一层**那一竖条（一拃宽 ✓ ~2 秒 ✓）
+            #   ② 悬停之后：只看**子菜单**那一竖条（x+110~+620 ✓）
+            # 菜单到底开哪侧**不猜死** ✗（猜错过两次了 ✓）：
+            #   贴右边缘（生产/刷怪窗那排）时它会**翻到左边** ✗ ——
+            #   先按"有地方的那侧"读 ✓ 读空就自动换另一侧再读 ✓（p1_flip_tried ✓）
             if sub_tries:
                 rx0, rx1 = max(0, x + 110), min(w, x + 620)
             else:
-                rx0, rx1 = max(0, x - 20), min(w, x + 300)
+                want_left = x > w - 340
+                if p1_flip_tried:
+                    want_left = not want_left          # 换边再读 ✓
+                if want_left:
+                    rx0, rx1 = max(0, x - 340), min(w, x + 20)
+                else:
+                    rx0, rx1 = max(0, x - 20), min(w, x + 340)
             if y > h - 440:
                 ry0, ry1 = max(0, y - 390), min(h, y + 44)
             else:
@@ -742,6 +749,11 @@ class BotClient:
                 time.sleep(self.rng.uniform(0.35, 0.85))
                 self.say(f"  菜单点中：{flat!r} ✓")
                 return True
+            if not sub_tries and not p1_flip_tried and parent is None:
+                # 第一层这一侧除了背景字啥都没有 ✗ -> **换另一侧再读一轮** ✓
+                p1_flip_tried = True
+                self.say("  这一侧没扫到菜单 —— 换另一侧再读 ✓")
+                continue
             if parent is not None and sub_tries < 2:
                 # 实测：**悬停**「跃迁至▶」会弹出子菜单 ✓（别点 ✗ —— 点有时会把
                 # 整个菜单点没 ✗）；悬停后没看到子菜单就再悬一次 ✓（最多两次 ✓）

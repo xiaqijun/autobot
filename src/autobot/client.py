@@ -633,7 +633,7 @@ class BotClient:
             # 贴屏幕右边缘的菜单也是"往右尽力开"（左边缘 ≈ 点击-20px ✓）——
             # 所以第一层从 x-20 起就够 ✓ 子菜单在 x+225~+435 之间 ✓
             if sub_tries:
-                rx0, rx1 = max(0, x + 180), min(w, x + 580)
+                rx0, rx1 = max(0, x + 110), min(w, x + 620)
             else:
                 rx0, rx1 = max(0, x - 20), min(w, x + 300)
             if y > h - 440:

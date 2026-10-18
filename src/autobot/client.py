@@ -391,6 +391,20 @@ class BotClient:
         self.say(f"   ⚠️ {timeout:g} 秒还没全回 ✗ —— 不等了，先跑要紧 ✓")
         return False
 
+    def is_orbiting(self) -> bool:
+        """船现在在不在环绕 ✓（读 HUD 上的「环绕中」✓ 实测 (920,755) 一带 ✓）
+
+        用户："加上环绕检测，如果在环绕了，就不需要其他操作了" ✓
+        读失败/认不到 -> 按"没在绕"处理 ✗（保守 ✓）
+        """
+        x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
+        try:
+            items = self.ocr.read(self.grab(), region=(x1, y1, x2, y2))
+        except Exception:
+            return False
+        text = "".join(t for t, _s, _b in items).replace(" ", "")
+        return "环绕中" in text
+
     def orbit_first(self) -> bool:
         """环绕：**有残骸绕残骸** ✗，没有就绕**第一只怪** ✓（环绕距离用游戏默认 ✓）
 
@@ -399,6 +413,10 @@ class BotClient:
         """
         from .actions import right_click_row
 
+        if self.is_orbiting():
+            self.say("检查：**已经在环绕了** ✓ —— 不重复下令 ✓"
+                     "（用户："在环绕就不需要其他操作" ✓）")
+            return True
         target = ""
         row_rect = None
         try:

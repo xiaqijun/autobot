@@ -108,6 +108,8 @@ class BotClient:
         """HUD 速度区上一次（图, 结果, 时间）—— 同理 ✓"""
         self._hostile_cache = None
         """敌对窗上一次（图, 行数, 时间）—— 同理：窗里没变就不重跑 OCR ✓"""
+        self._patch_cache: dict = {}
+        """通用差分缓存 ✓（键 -> (图, 结果, 时间)）—— 总览/无人机窗等 ✓"""
 
     # ================= 连上 / 收工 =================
 
@@ -374,6 +376,25 @@ class BotClient:
             raise RuntimeError(f"画面里没认到「{cn}」窗（它关着？被压住了？）")
         return box
 
+    def _patch_cached(self, key: str, patch, fn, *, max_age: float = 8.0):
+        """**同一块画面没变 -> 复用上次结果** ✓（OCR 1~3 秒 -> <1ms ✓）
+
+        :param patch: 参与比对的画面 —— **要排除"一直在变"的列** ✗
+            （总览的"距离"列就一直变 ✗，拿它当判据会次次重读 ✗）
+        :param fn: 真变了才调用的慢操作（OCR ✓）
+        :param max_age: 最多信多久以前的缓存（秒 ✓）
+        """
+        c = self._patch_cache.get(key)
+        now = time.monotonic()
+        if c is not None:
+            old, val, stamp = c
+            if (old.shape == patch.shape and now - stamp < max_age
+                    and float(cv2.absdiff(old, patch).mean()) < 1.5):
+                return val
+        val = fn()
+        self._patch_cache[key] = (patch.copy(), val, now)
+        return val
+
     def _table_rows(self, box) -> list:
         """总览类窗口的**通用**读法（距离/名字/类型 三列 ✓）-> ``[{距离, 文本, y, 框}]`` ✓
 
@@ -403,12 +424,27 @@ class BotClient:
         return out
 
     def spawn_rows(self) -> list:
-        """读「刷怪」窗里的怪（OCR ✓）-> 行列表 ✓（``[]`` = 没怪了 ✓）"""
-        return self._table_rows(self._win_box("spawn", "刷怪"))
+        """读「刷怪」窗里的怪 ✓ -> 行列表 ✓（``[]`` = 没怪了 ✓）
+
+        **名字/类型区没变 -> 直接复用上次结果 ✓**（0ms ✓）——
+        左边"距离"列一直在变 ✗，故意不参与比对 ✓（它变了不用重读 ✓）
+        怪死/新一波 -> 名字区变 -> 自动重读 ✓
+        """
+        box = self._win_box("spawn", "刷怪")
+        img = self.grab()
+        x1, y1, x2, y2 = box
+        patch = img[y1:y2, x1 + 100:x2]
+        return self._patch_cached("spawn", patch,
+                                  lambda: self._table_rows(box), max_age=5.0)
 
     def prod_rows(self) -> list:
-        """读「生产」窗里的残骸（OCR ✓）-> 行列表 ✓"""
-        return self._table_rows(self._win_box("prod", "生产"))
+        """读「生产」窗里的残骸 ✓（同样带差分缓存 ✓）"""
+        box = self._win_box("prod", "生产")
+        img = self.grab()
+        x1, y1, x2, y2 = box
+        patch = img[y1:y2, x1 + 100:x2]
+        return self._patch_cached("prod", patch,
+                                  lambda: self._table_rows(box), max_age=5.0)
 
     def rat_count(self) -> int:
         """「刷怪」窗里还剩几只怪 ✓（``0`` = 这一波打完了 ✓）"""
@@ -430,6 +466,49 @@ class BotClient:
         if "太空中的无人机" not in text:
             return 0
         return None
+
+    def drones_status(self) -> dict:
+        """读无人机窗 -> ``{in_space, attacking, red, text}`` ✓（带差分缓存 ✓）
+
+        用户："要检测无人机是否处于攻击中" ✓ —— 两个信号：
+
+        * ``in_space``：「太空中的无人机（0/4）」第一个数 ✓
+        * ``attacking``：太空区里有**红色状态标记** ✓（EVE 攻击中的无人机带红星 ✓）
+          —— 红色占比 ``red`` 原样返回 ✓（日志会打出来，第一次真打时拿它校准 ✓）
+
+        缓存：整扇无人机窗没变 -> 0ms ✓（舱里列表安静 ✓ 变化少 ✓）
+        """
+        box = self._win_box("drones", "无人机")
+        img = self.grab()
+        x1, y1, x2, y2 = box
+        patch = img[y1:y2, x1:x2]
+
+        def _read() -> dict:
+            items = self.ocr.read(img, region=tuple(box))
+            text = "".join(t for t, _s, _b in items)
+            text = text.replace(" ", "").replace("　", "")
+            m = re.search(r"太空中的无人机[^0-9]*(\d+)", text)
+            in_space = int(m.group(1)) if m else 0
+            # 太空区 = 「太空中的无人机」标题那块的下沿 -> 窗底 ✓
+            top = y2
+            for t, _s, b in items:
+                if "太空中的无人机" in t:
+                    top = min(y2, y1 + b[3])
+                    break
+            red = 0.0
+            if top < y2:
+                sub = img[top:y2, x1:x2]
+                if sub.size:
+                    hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
+                    mask = (((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170))
+                            & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 90))
+                    red = float(mask.mean())
+            thresh = float(getattr(self.settings, "无人机攻击红色占比", 0.004))
+            attacking = bool(in_space) and red >= thresh
+            return {"in_space": in_space, "attacking": attacking,
+                    "red": red, "text": text}
+
+        return self._patch_cached("drones", patch, _read, max_age=5.0)
 
     def wait_drones_aboard(self, *, timeout: float = 45.0) -> bool:
         """等无人机**真的全回舱** ✓（用户："无人机收回后，才进行跃迁" ✓）
@@ -1014,13 +1093,31 @@ class BotClient:
             return self._verify_warp(rec_or_row)
 
     def _verify_warp(self, rec_or_row, *, tries: int = 5) -> bool:
-        """**效果验证** ✗：跃迁指令点了之后，看那个目标的**距离是不是在变小** ✓
+        """**效果验证**：先看 HUD（快 ✓），HUD 不行再读扫描器（稳 ✓）
 
-        用户："要做到百分百正确率" ✓ —— **点了没跳 = 不算成功** ✗：
-        每 ~3 秒重读扫描器，按 ID 找到同一个目标 ✓，
-        距离明显变小（或者它出了扫描范围 ✗）-> 真跳了 ✓；
-        一直原地不动 -> **报警 + 返回 False** ✗（宁可报失败，不许假装成功 ✗）
+        用户："要做到百分百正确率" ✓ + "操作速度" ✓：
+        老办法每 3 秒读一次扫描器（一次两三秒 ✗），一发验证要十几秒 ✗；
+        HUD 状态区直接有「跃迁引擎启动…距离：X」✓ ——
+        **1~6 秒内出现跃迁字样 / AU/s = 船在跳 ✓** 立刻进下一步 ✓。
+        HUD 读不到 -> 仍按老办法按 ID 看扫描器距离 ✓（慢但稳 ✓）
         """
+        # ---- ① HUD 快验（约 1~6 秒 ✓）----
+        for _ in range(6):
+            time.sleep(0.6)
+            try:
+                warping, text, _d = self.hud_status()
+            except Exception:
+                warping, text = False, ""
+            if warping:
+                self.say(f"   ✅ 验证：HUD「{text[:24]}」—— **船在跳** ✓")
+                return True
+            try:
+                if self.hud_speed()[1] == "au/s":
+                    self.say("   ✅ 验证：HUD 速度 AU/s —— **船在跳** ✓")
+                    return True
+            except Exception:
+                pass
+        # ---- ② 兜底：扫描器距离（按 ID 看有没有变小 ✓）----
         if not isinstance(rec_or_row, dict):
             return True                     # 拿的是行框（演练之类）—— 没法按 ID 查 ✓
         want = str(rec_or_row.get("ID") or "")
@@ -1028,7 +1125,7 @@ class BotClient:
         if not want or d0 >= 1e8:
             return True                     # 没有 ID/距离可对 —— 没法验证 ✓
         for _ in range(tries):
-            time.sleep(3.0)
+            time.sleep(2.0)
             try:
                 rows = self.read_anomalies()
             except Exception as exc:

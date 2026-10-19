@@ -184,26 +184,54 @@ class RatFlow(Flow):
         last_engage = 0.0
         last_count = 0
 
+        last_drone_state = None
+
         def engage_keeper() -> None:
             """**无人机空闲就主动锁定 + 派它们打** ✓
 
             用户："如果无人机空闲，则需要主动锁定，然后派出无人机攻击" ✓
-            触发：① 怪"从无到有"（新一波来了 —— 空闲的无人机不会自己上 ✗）
-                  ② 有怪但 ≥30 秒没管过（锁可能掉了 ✓ 补一发 ✓）
-            （不满足就什么都不做 ✓ —— 不做无脑周期点击 ✗）
+            + "要检测无人机是否处于攻击中" ✓ —— 现在读**真状态**（无人机窗 ✓）：
+                攻击中（太空区有红色标记 ✓）-> 不打扰 ✓
+                空闲（在太空但没红标 ✗）-> 锁定第一只 + 派机 ✓
+                还在舱里（0 架 ✓）-> 只跟"新一波 / 30 秒"走 ✓
+            识别失败也保留老兜底 ✓（新一波 / 30 秒补一发 ✓）
             """
-            nonlocal last_engage, last_count
+            nonlocal last_engage, last_count, last_drone_state
             try:
                 rows = bot.spawn_rows()
             except Exception:
                 return
-            now = time.monotonic()
-            new_wave = bool(rows) and last_count == 0
-            stale = bool(rows) and (now - last_engage) > 30.0
-            last_count = len(rows)
-            if not (new_wave or stale):
+            if not rows:
+                last_count = 0
                 return
-            bot.say(f"   锁定第一只怪 + 派机攻击（{'新一波' if new_wave else '补锁'} ✓）")
+            now = time.monotonic()
+            new_wave = last_count == 0
+            last_count = len(rows)
+            st = None
+            try:
+                st = bot.drones_status()
+            except Exception:
+                st = None
+            idle = False
+            if st is not None:
+                key = (st.get("in_space"), st.get("attacking"))
+                if key != last_drone_state:
+                    last_drone_state = key
+                    snippet = str(st.get("text", ""))[-36:]
+                    bot.say(f"   无人机：太空 {st.get('in_space')} 架 / "
+                            f"红 {float(st.get('red', 0.0)) * 100:.1f}% -> "
+                            f"{'攻击中 ✓' if st.get('attacking') else '空闲 ✗'}"
+                            f"（窗文尾：{snippet}）")
+                idle = int(st.get("in_space") or 0) > 0 and not st.get("attacking")
+            stale = (now - last_engage) > 30.0
+            if st is not None and st.get("attacking") and not new_wave:
+                return                      # 正在打 —— 不打扰 ✓
+            if not (new_wave or idle or stale):
+                return
+            if now - last_engage < 8.0:
+                return                      # 别刷屏 ✓
+            reason = "新一波" if new_wave else ("无人机空闲" if idle else "补锁")
+            bot.say(f"   锁定第一只怪 + 派机攻击（{reason} ✓）")
             bot.lock_and_attack(rows[0])
             last_engage = time.monotonic()
 

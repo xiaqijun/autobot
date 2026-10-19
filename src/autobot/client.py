@@ -64,6 +64,25 @@ def _drone_attacking(in_space: int, text: str, red: float, thresh: float) -> boo
     return red >= thresh
 
 
+def name_keys(text: str) -> list[str]:
+    """从总览行/目标名里抽"能对上锁定图标名字"的键 ✓
+
+    实测（2026-10-20）：锁定图标在**右上角** ✓ 显示目标名字 + 距离::
+
+        5-O8B1- / Glory Navy We / 0 m       <- 锁着的是站点 ✓
+
+    名字会被换行/截断 ✗ —— 所以取**中文前 3 字** / **英文数字 3+ 位**做键 ✓
+    （去 ``*`` ✓ 去空格 ✓ 小写 ✓）
+    """
+    t = (text or "").replace("*", "").replace(" ", "")
+    keys: list[str] = []
+    for m in re.finditer(r"[\u4e00-\u9fff]{2,}", t):
+        keys.append(m.group(0)[:3])
+    for m in re.finditer(r"[A-Za-z0-9]{3,}", t):
+        keys.append(m.group(0).lower())
+    return keys
+
+
 __all__ = ["BotClient"]
 
 
@@ -679,6 +698,29 @@ class BotClient:
         self._speed_cache = (patch.copy(), result, now)
         return result
 
+    def locked_target_text(self) -> str:
+        """右上角**锁定图标**上的文字（目标名 + 距离 ✓）—— 带缓存 ✓
+
+        用户："锁定成功应该看右上角锁定图标" ✓ 实测（2026-10-20）::
+
+            5-O8B1- / Glory Navy We / 0 m
+
+        -> 文字里能对上目标名 = **真的锁上了** ✓（判据由调用方做 ✓）
+        区域 ``settings.锁定图标区域``；读不到 -> ``""`` ✓
+        """
+        box = tuple(int(v) for v in getattr(
+            self.settings, "锁定图标区域", (1540, 24, 1730, 230)))
+        x1, y1, x2, y2 = box
+        img = self.grab()
+        patch = img[y1:y2, x1:x2]
+
+        def _read() -> str:
+            items = self.ocr.read(img, region=box)
+            text = "".join(t for t, _s, _b in items)
+            return text.replace(" ", "").replace("　", "").lower()
+
+        return self._patch_cached("lockicon", patch, _read, max_age=5.0)
+
     def speed_unit_fast(self) -> str | None:
         """当前速度**单位**（纯像素比对 ✓ ~1ms ✓）-> ``"m/s"`` / ``"au/s"`` / ``None``
 
@@ -791,23 +833,29 @@ class BotClient:
         key = str(getattr(self.settings, "无人机攻击", "f") or "")
         if key:
             self.press([key], what="无人机攻击")
-        # **锁定成功检测** ✓（用户："锁定成功检测也加上"）——
-        # 判据 = 无人机窗里出现「战斗中」✓（真打起来了 = 锁上 + 派机都成了 ✓）
-        # 锁有进度条 ✓ 这里只看一眼（~2 秒）✓；没成也不死等 ✓ 交给补锁循环 ✓
-        try:
-            time.sleep(1.5)
-            st = self.drones_status()
-        except Exception:
-            st = None
-        if st is None:
-            return True
-        if st.get("attacking"):
-            self.say("   ✅ 锁定成功：无人机**战斗中** ✓")
-            return True
-        if int(st.get("in_space") or 0) == 0:
-            self.say("   （无人机还在舱里 —— 锁定成功待下轮确认 ✓）")
-            return True
-        self.say("   ⚠️ 还没「战斗中」（锁可能还没好 ✓）—— 交给补锁循环 ✓")
+        # **锁定成功检测** ✓（用户："应该看右上角锁定图标" ✓）——
+        # 右上角图标显示**目标名 + 距离** ✓ —— 名字对上 = 锁上了 ✓
+        keys = name_keys(str(row_rec.get("文本") or ""))
+        icon_text = ""
+        for wait in (1.5, 2.2):
+            time.sleep(wait)
+            try:
+                icon_text = self.locked_target_text()
+            except Exception:
+                icon_text = ""
+            if keys and any(k in icon_text for k in keys):
+                self.say(f"   ✅ 锁定成功：右上角图标 = 目标 ✓（{icon_text[:28]}）")
+                return True
+            # 图标没显示目标时，退一步看无人机（战斗中 = 也锁上了 ✓）
+            try:
+                st = self.drones_status()
+            except Exception:
+                st = None
+            if st is not None and st.get("attacking"):
+                self.say("   ✅ 锁定成功：无人机**战斗中** ✓")
+                return True
+        self.say(f"   ⚠️ 右上角图标没显示目标（现在：'{icon_text[:24]}'）"
+                 f" —— 锁还没好？下一轮补 ✓")
         return False
 
     def friendly_window_box(self) -> tuple:

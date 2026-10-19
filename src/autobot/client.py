@@ -80,6 +80,8 @@ class BotClient:
         """常驻抓帧会话 ✓（:meth:`grab` 零等待取最新帧 —— 老做法每次重建 ✗ 一帧要 0.3~0.8 秒 ✗）"""
         self._hud_cache = None
         """HUD 状态区上一次（图, 结果, 时间）—— 画面没变就不重跑 OCR ✓（1~3 秒 -> <1ms ✓）"""
+        self._speed_cache = None
+        """HUD 速度区上一次（图, 结果, 时间）—— 同理 ✓"""
         self._hostile_cache = None
         """敌对窗上一次（图, 行数, 时间）—— 同理：窗里没变就不重跑 OCR ✓"""
 
@@ -440,7 +442,7 @@ class BotClient:
         （走 :meth:`hud_status` 的缓存 ✓ —— 画面没变时 ≈ 毫秒级 ✓）
         """
         try:
-            _w, _s, _u, state_text = self.hud_status()
+            _w, state_text = self.hud_status()
         except Exception:
             return False
         return "环绕" in state_text
@@ -473,19 +475,17 @@ class BotClient:
         self._hostile_cache = (patch.copy(), n, now)
         return n
 
-    def hud_status(self) -> tuple[bool, float | None, str, str]:
-        """读 HUD：**是否「跃迁中」+ 速度 + 状态文字** ✓（带缓存 ✓ 毫秒级 ✓）
+    def hud_status(self) -> tuple[bool, str]:
+        """只读 **HUD 状态文字**（「跃迁中」/「环绕中」/「<50km」…）✓ 带缓存 ✓ 毫秒级 ✓
 
-        缓存判据 = **状态区那块画面没变**（像素比对 ✓ 比 OCR 快三个数量级 ✓）——
-        没变就直接用上次结果 ✓（省掉 1~3 秒 ✗）；状态一变立刻重认 ✓。
-        所以「等落地」循环绝大多数轮次是**毫秒级**的 ✓。
+        缓存判据 = 状态区画面没变（像素比对 ✓）—— 没变直接给上次结果 ✓；
+        变了才 OCR ✓。**小字单独一块读 + 放大 1.5 倍** ✓
+        （实测：和速度挤一个大区域读时，「跃迁中」会漏读几十秒 ✗✗）。
         """
-        box = tuple(int(v) for v in getattr(
-            self.settings, "状态速度区域", (850, 720, 1100, 1000)))
-        img = self.grab()
-        sx1, sy1, sx2, sy2 = getattr(
+        x1, y1, x2, y2 = getattr(
             self.settings, "环绕中区域", (860, 720, 1080, 810))
-        patch = img[sy1:sy2, sx1:sx2]
+        img = self.grab()
+        patch = img[y1:y2, x1:x2]
         now = time.monotonic()
         cache = self._hud_cache
         if cache is not None:
@@ -493,27 +493,45 @@ class BotClient:
             if (old_patch.shape == patch.shape and now - stamp < 8.0
                     and float(cv2.absdiff(old_patch, patch).mean()) < 1.5):
                 return old_result
-        items = self.ocr.read(img, region=box)
-        parts_state: list[str] = []
-        parts_all: list[str] = []
-        for t, _s, b in items:
-            t2 = t.strip()
-            parts_all.append(t2)
-            if b[1] + box[1] < 900:              # 状态文字在上、速度在 y≈980 ✓
-                parts_state.append(t2)
-        text = "".join(parts_all).replace(" ", "").replace(",", "").lower()
-        state_text = "".join(parts_state).replace(" ", "").replace(",", "").lower()
-        warping = "跃迁" in state_text
+        crop = cv2.resize(patch, None, fx=1.5, fy=1.5,
+                          interpolation=cv2.INTER_CUBIC)
+        items = self.ocr.read(crop)
+        state_text = "".join(t for t, _s, _b in items)
+        state_text = state_text.replace(" ", "").replace(",", "").lower()
+        result = ("跃迁" in state_text, state_text)
+        self._hud_cache = (patch.copy(), result, now)
+        return result
+
+    def hud_speed(self) -> tuple[float | None, str]:
+        """读 HUD **速度**（``m/s`` / ``AU/s``）✓ 带缓存 ✓
+
+        单独一块 + 放大 1.5 倍 ✓（和状态挤一起会互相拖累 ✗）。
+        返回 ``(数值, 单位)``；读不到 -> ``(None, "")`` ✓
+        """
+        x1, y1, x2, y2 = getattr(
+            self.settings, "速度区域", (850, 940, 1100, 1000))
+        img = self.grab()
+        patch = img[y1:y2, x1:x2]
+        now = time.monotonic()
+        cache = self._speed_cache
+        if cache is not None:
+            old_patch, old_result, stamp = cache
+            if (old_patch.shape == patch.shape and now - stamp < 5.0
+                    and float(cv2.absdiff(old_patch, patch).mean()) < 1.5):
+                return old_result
+        crop = cv2.resize(patch, None, fx=1.5, fy=1.5,
+                          interpolation=cv2.INTER_CUBIC)
+        items = self.ocr.read(crop)
+        text = "".join(t for t, _s, _b in items)
+        text = text.replace(" ", "").replace(",", "").lower()
         m = re.search(r"([\d.]+)(au/s|m/s)", text)
-        speed: float | None = None
-        unit = ""
+        result: tuple[float | None, str] = (None, "")
         if m:
             try:
-                speed, unit = float(m.group(1)), m.group(2)
+                result = (float(m.group(1)), m.group(2))
             except ValueError:
-                speed, unit = None, ""
-        result = (warping, speed, unit, state_text)
-        self._hud_cache = (patch.copy(), result, now)
+                result = (None, "")
+        self._speed_cache = (patch.copy(), result, now)
         return result
 
     def is_warping(self) -> bool:
@@ -524,7 +542,7 @@ class BotClient:
         （走 :meth:`hud_status` 的缓存 ✓ —— 循环里等它出现/消失 ≈ 毫秒级 ✓）
         """
         try:
-            warping, _s, _u, _t = self.hud_status()
+            warping, _t = self.hud_status()
         except Exception:
             return False
         return warping
@@ -1227,6 +1245,9 @@ class BotClient:
         t_log = t0 + 30.0
         seen_warp = False
         stopped = 0
+        last_state = None
+        last_speed: tuple[float | None, str] = (None, "")
+        cap = timeout + 90.0                 # 真在跃迁时允许加时到这个硬上限 ✓
         self.say(f"等落地（最多 {timeout:g} 秒 ✓ 判据：状态变 <50km 或速度<={land_speed:g} ✓）"
                  f" —— 期间盯本地 ✓")
         while True:
@@ -1235,9 +1256,6 @@ class BotClient:
                 return "cancelled"
             now = time.monotonic()
             elapsed = now - t0
-            if elapsed >= timeout:
-                self.say(f"   等满 {timeout:g} 秒 —— 按落地处理（兜底 ✓ 没读到判据 ✗）")
-                return "done"
             # ---- 危险检查（红名 1 秒 / 敌对窗 5 秒 ✓）----
             if now >= t_hostile:
                 t_hostile = now + hostile_interval
@@ -1259,35 +1277,79 @@ class BotClient:
                     total = sum(b - a + 1 for a, b, _ in rows)
                     self.alarm(f"本地出现红名！{len(rows)} 段红色（共 {total} 行扫描线）")
                     return "red"
-            # ---- 落地判据（状态 + 速度 一次读 ✓ 画面没变时走缓存 ≈ 毫秒级 ✓）----
+            # ---- 状态（缓存 ✓）+ 速度（只在非跃迁时读 ✓）----
             try:
-                warping, speed, unit, state_text = self.hud_status()
+                warping, state_text = self.hud_status()
             except Exception as exc:
-                self.say(f"⚠️ 读 HUD 失败（{exc}）—— 稍后再看")
-                warping, speed, unit, state_text = False, None, "", ""
-            if warping or unit == "au/s":
+                self.say(f"⚠️ 读 HUD 状态失败（{exc}）—— 稍后再看")
+                warping, state_text = False, ""
+            if state_text != last_state:
+                if state_text:
+                    self.say(f"   HUD 状态：'{state_text}'")
+                last_state = state_text
+            if warping:
                 if not seen_warp:
                     seen_warp = True
-                    self.say("   HUD：跃迁中 ✓ —— 等它结束（变距离/速度归零）= 落地 ✓")
+                    self.say("   HUD：跃迁中 ✓ —— 等它变成距离字 / 速度降下来 ✓")
                 stopped = 0
-            elif seen_warp:
-                # 用户实测口径（2026-10-19）：状态由「跃迁中」变成 **<50km 一类距离** = 落地 ✓
-                if re.search(r"\d+(?:\.\d+)?\s*km", state_text):
-                    self.say(f"   ✅ 落地确认：状态从「跃迁中」变成「{state_text}」✓"
-                             f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
-                    return "done"
-                if unit == "m/s" and speed is not None and speed <= land_speed:
-                    stopped += 1
-                    if stopped >= 2:
-                        self.say(f"   ✅ 落地确认：跃迁结束 + 速度 {speed:g} m/s"
-                                 f"（<= {land_speed:g} ✓ 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
-                        return "done"
-                else:
+            else:
+                try:
+                    speed, unit = self.hud_speed()
+                except Exception as exc:
+                    self.say(f"⚠️ 读速度失败（{exc}）—— 稍后再看")
+                    speed, unit = None, ""
+                last_speed = (speed, unit)
+                if unit == "au/s":
+                    if not seen_warp:
+                        seen_warp = True
+                        self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
                     stopped = 0
+                elif seen_warp:
+                    # 用户实测口径：状态由「跃迁中」变成 **<50km 一类距离** = 落地 ✓
+                    if re.search(r"\d+(?:\.\d+)?\s*km", state_text):
+                        self.say(f"   ✅ 落地确认：状态从「跃迁中」变成「{state_text}」✓"
+                                 f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                        return "done"
+                    if unit == "m/s" and speed is not None and speed <= land_speed:
+                        stopped += 1
+                        if stopped >= 2:
+                            self.say(f"   ✅ 落地确认：跃迁结束 + 速度 {speed:g} m/s"
+                                     f"（<= {land_speed:g} ✓ 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                            return "done"
+                    else:
+                        stopped = 0
+            # ---- 超时：还在跃迁就加时 ✓（别在跃迁没完时就去放无人机 ✗）----
+            if elapsed >= timeout:
+                still_warping = warping or last_speed[1] == "au/s"
+                if seen_warp and still_warping:
+                    if timeout < cap:
+                        timeout += 15.0
+                        self.say(f"   跃迁还没完 —— 上限加 15 秒 ✓（到 {timeout:g} 秒）")
+                    else:
+                        self.say(f"   ⚠️ 到硬上限 {cap:g} 秒还在跃迁 —— 只能继续等 ✗")
+                else:
+                    self.say(f"   等满 {timeout:g} 秒 —— 按落地处理（兜底 ✓"
+                             f" 最后状态：'{last_state}' 速度：{last_speed[0]} {last_speed[1]}）")
+                    self._dump_hud("timeout")
+                    return "done"
             if now >= t_log:
                 self.say(f"  （等落地还剩 {max(0.0, timeout - elapsed):.0f} 秒）")
                 t_log = now + 60
             time.sleep(0.25)
+
+    def _dump_hud(self, tag: str) -> None:
+        """落地判据没读到时存一张 HUD 诊断图 ✓（状态 + 速度 一起裁 ✓）"""
+        try:
+            x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
+            vx1, vy1, vx2, vy2 = getattr(self.settings, "速度区域", (850, 940, 1100, 1000))
+            img = self.grab()
+            crop = img[min(y1, vy1):max(y2, vy2), min(x1, vx1):max(x2, vx2)]
+            p = self.profile_dir / "yolo" / f"hud_{tag}_{time.strftime('%H%M%S')}.png"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(p), crop)
+            self.say(f"   （诊断存图 {p.name} ✓ 拿它破案 ✓）")
+        except Exception:
+            pass
 
     # ================= 预检 =================
 

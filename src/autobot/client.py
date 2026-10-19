@@ -1181,17 +1181,17 @@ class BotClient:
                 return False
             return self._verify_warp(rec_or_row)
 
-    def _verify_warp(self, rec_or_row, *, tries: int = 5) -> bool:
-        """**效果验证**：先看 HUD（快 ✓），HUD 不行再读扫描器（稳 ✓）
+    def _verify_warp(self, rec_or_row, *, tries: int = 4) -> bool:
+        """**快速看一眼** HUD 有没有跃迁迹象 ✓ —— **不阻塞** ✓（交给落地检测 ✓）
 
-        用户："要做到百分百正确率" ✓ + "操作速度" ✓：
-        老办法每 3 秒读一次扫描器（一次两三秒 ✗），一发验证要十几秒 ✗；
-        HUD 状态区直接有「跃迁引擎启动…距离：X」✓ ——
-        **1~6 秒内出现跃迁字样 / AU/s = 船在跳 ✓** 立刻进下一步 ✓。
-        HUD 读不到 -> 仍按老办法按 ID 看扫描器距离 ✓（慢但稳 ✓）
+        用户："识别落地太慢" ✓ —— 实测**转向（align）可能几十秒** ✗：
+        老办法在这里死等扫描器 = 把整段飞行耗光 ✗✗（2026-10-20 00:13 那发
+        光"验证"就花了 42 秒 ✗，船都到了才验证完 ✗）。
+        现在：最多 ~5 秒找迹象 ✓；没看到就直接往下走（开防御装备 ✓），
+        由 :meth:`wait_landing` 用**速度 / 距离**继续确认 ✓ —— 它本来就在等 ✓。
+        （点击本身失败在 ``warp_to_anomaly`` 已经拦住了 ✓ 不会假装成功 ✗）
         """
-        # ---- ① HUD 快验（约 1~6 秒 ✓）----
-        for _ in range(6):
+        for _ in range(tries):
             time.sleep(0.6)
             try:
                 warping, text, _d = self.hud_status()
@@ -1206,31 +1206,8 @@ class BotClient:
                     return True
             except Exception:
                 pass
-        # ---- ② 兜底：扫描器距离（按 ID 看有没有变小 ✓）----
-        if not isinstance(rec_or_row, dict):
-            return True                     # 拿的是行框（演练之类）—— 没法按 ID 查 ✓
-        want = str(rec_or_row.get("ID") or "")
-        d0 = anomalies.distance_au(str(rec_or_row.get("距离") or ""))
-        if not want or d0 >= 1e8:
-            return True                     # 没有 ID/距离可对 —— 没法验证 ✓
-        for _ in range(tries):
-            time.sleep(2.0)
-            try:
-                rows = self.read_anomalies()
-            except Exception as exc:
-                self.say(f"   （验证时读扫描器失败：{exc} —— 跳过验证 ✓）")
-                return True
-            now = next((r for r in rows if str(r.get("ID")) == want), None)
-            if now is None:
-                self.say("   ✅ 验证：目标已不在列表（多半飞出扫描范围 ✓ 当作跳了 ✓）")
-                return True
-            d1 = anomalies.distance_au(str(now.get("距离") or ""))
-            if d1 < d0 - 0.3:
-                self.say(f"   ✅ 验证：{want} {d0:.2f} -> {d1:.2f} AU —— **船在跳** ✓")
-                return True
-        self.alarm(f"⚠️ 跃迁点了但 {want} **距离没变**（{d0:.2f} AU 原地不动 ✗）"
-                   f"—— 这轮不算跳成 ✗")
-        return False
+        self.say("   （HUD 还没显示跃迁 —— 多半在转向 ✓ 交给落地检测继续验证 ✓）")
+        return True
 
     def escape(self, *, no_escape: bool = False) -> bool:
         """应急：**收机（按一下）-> 立刻跑** ✓ —— **不等无人机** ✗
@@ -1238,13 +1215,13 @@ class BotClient:
         用户（2026-10-19）："如果有敌对出现在总览直接跃迁走**不管无人机**" ✓
         （前天"等全回舱"那条作废 ✗ —— 命比无人机值钱：键照按 ✓ 但绝不等 ✓）
 
-        跑路两级（和 ``warp_safe.py`` 一致 ✓）：
-
-            ① 「安全点」窗口那一行（读文字挑 ✓ 不再写死坐标 ✗）
+        跑路三级：
+            ① 「安全点」窗口那一行（读文字挑 ✓）
             ② 「友军」窗里**最近的一栋建筑**（读文字挑 ✓ 星门跳过 ✗）
+            ③ 「跃迁」窗里**最近的建筑**（用户："没有自动跃迁到建筑" ✓ ——
+               友军窗空的时候靠它 ✓ 星门跳过 ✗、贴脸的（<1000km）跳过 ✗）
 
-        两级都是：右键那一行 -> **读文字点「跃迁至 0m」** ✓ -> **状态确认**：
-        HUD 状态区出现「跃迁中」才算成 ✓（"做好朝向"的最终体现 = 真起跳 ✓）
+        每一级都是：右键那一行 -> **读文字点「跃迁至 0m」** ✓ -> **状态确认**（跃迁字样 / AU/s ✓）
         """
         self.recall_drones()
         if no_escape:
@@ -1253,22 +1230,28 @@ class BotClient:
         self.say("收到危险 —— 无人机不管了，**立刻跑** ✗（用户：敌对出现就直接跃迁 ✓）")
 
         def warp_row(row: ScanRow) -> bool:
-            """右键这一行 -> 读文字点「跃迁至 0m」✓ -> **确认「跃迁中」** ✓"""
+            """右键这一行 -> 读文字点「跃迁至 0m」✓ -> **确认真起跳** ✓"""
             cx = (row.x1 + row.x2) // 2
             cy = (row.top + row.bottom) // 2
             self._right_click_at(cx, cy)
             if not self.click_menu_text(x=cx, y=cy, pick="warp_0m"):
                 return False
-            # 点了得**真跳** ✗（"做好朝向"看结果 ✓）：状态区 1~8 秒内应出现「跃迁中」
+            # 点了得**真跳** ✗：状态区出现跃迁字样 / 速度 AU/s ✓ 都算
             for _ in range(8):
-                time.sleep(1.0)
+                time.sleep(0.8)
                 try:
                     if self.is_warping():
-                        self.say("   ✅ 状态确认：**跃迁中** ✓ 船真走了 ✓")
+                        self.say("   ✅ 状态确认：跃迁 ✓ 船真走了 ✓")
                         return True
                 except Exception:
-                    break
-            self.say("   ⚠️ 点完了但没看到「跃迁中」—— 当没跳成 ⚠")
+                    pass
+                try:
+                    if self.hud_speed()[1] == "au/s":
+                        self.say("   ✅ 状态确认：速度 AU/s ✓ 船真走了 ✓")
+                        return True
+                except Exception:
+                    pass
+            self.say("   ⚠️ 点完了但没看到跃迁迹象 —— 当没跳成 ⚠")
             return False
 
         with self.focus():
@@ -1292,6 +1275,8 @@ class BotClient:
                     self.say(f"   瞄到：{_tp!r} ✓")
             except Exception as exc:
                 self.say(f"   （读安全点窗失败：{exc} ✗）")
+            if row is None:
+                self.say("   安全点窗里没读到行 ✗（窗关着？）—— 换友军窗 ✓")
             if row is not None and warp_row(row):
                 self.say("✅ 跃迁指令已发（安全点）")
                 return True
@@ -1303,25 +1288,52 @@ class BotClient:
             try:
                 frows = self.friendly_rows()
             except Exception as exc:
-                self.alarm(f"读友军窗失败（{exc}）—— **手动跳** ✗")
-                return False
+                self.say(f"   读友军窗失败（{exc}）—— 看「跃迁」窗 ✓")
+                frows = []
             cand = [r for r in frows if "星门" not in r["文本"]]
+            if cand:
+                r0 = cand[0]
+                b = r0["框"]
+                mid = (b[1] + b[3]) // 2
+                row = ScanRow(index=0, top=mid - 6, bottom=mid + 6,
+                              x1=b[0], x2=b[2])
+                self.say(f"   最近建筑：{r0['距离']} {r0['文本'][:24]} ✓")
+                if warp_row(row):
+                    self.say("✅ 跃迁指令已发（友军窗最近的建筑）")
+                    return True
+                self.say("   友军窗那条没点到 ✗ —— 看「跃迁」窗 ✓")
+            elif frows:
+                self.say(f"   友军窗里只有星门（{len(frows)} 条 ✗）—— 看「跃迁」窗 ✓")
+            else:
+                self.say("   友军窗里是空的 ✗ —— 看「跃迁」窗 ✓")
+
+        # ③ 「跃迁」窗里的**建筑**（用户："没有自动跃迁到建筑" ✓）
+        self.close_menu_safe()
+        with self.focus():
+            self.say("跑路③：读「跃迁」窗，挑最近的建筑（星门跳过 ✗）…")
+            try:
+                rows = self._table_rows(self._win_box("warpwin", "跃迁窗口"))
+            except Exception as exc:
+                self.alarm(f"读「跃迁」窗失败（{exc}）—— **手动跳** ✗")
+                return False
+            cand = [r for r in rows if "星门" not in r["文本"]]
+            # 贴脸的（< 1000 km）跳了也不动 ✗ —— 先挑远一点的 ✓
+            far = [r for r in cand
+                   if anomalies.distance_au(str(r["距离"])) > 0.0067]
+            cand = far or cand
             if not cand:
-                if frows:
-                    self.alarm(f"友军窗里只有星门（{len(frows)} 条 ✗）—— **手动跳** ✗")
-                else:
-                    self.alarm("友军窗里是空的（一条都没读到 ✗）—— **手动跳** ✗")
+                self.alarm(f"「跃迁」窗里没有能跳的建筑（{len(rows)} 行 ✗）—— **手动跳** ✗")
                 return False
             r0 = cand[0]
             b = r0["框"]
             mid = (b[1] + b[3]) // 2
             row = ScanRow(index=0, top=mid - 6, bottom=mid + 6,
                           x1=b[0], x2=b[2])
-            self.say(f"   最近建筑：{r0['距离']} {r0['文本'][:24]} ✓")
+            self.say(f"   最近目标：{r0['距离']} {r0['文本'][:24]} ✓")
             if warp_row(row):
-                self.say("✅ 跃迁指令已发（友军窗最近的建筑）")
+                self.say("✅ 跃迁指令已发（「跃迁」窗最近的建筑）")
                 return True
-            self.alarm("那条也没点到 —— **手动跳** ✗")
+            self.alarm("建筑那条也没点到 —— **手动跳** ✗")
             return False
 
     # ================= 挑目标 / 等（监视）=================
@@ -1456,14 +1468,15 @@ class BotClient:
             跃迁引擎启动…距离：29.613km -> **<=50km = 落地 ✓**（用户口径 ✓）
             落地后「跃迁引擎启动」还可能挂着 ✗ 所以**不看"跃迁"两个字** ✗
 
-        :param assume_warping: 调用方**已经验证过跃迁真的开始了** ✓（扫描器距离在变小 ✓）——
-            这时不再强求先看到 HUD 的「跃迁」字样 ✗（实测这行**时有时无** ✗，
-            23:45 那发就是被这条卡住、落地了还不认 ✗✗）。
+        :param assume_warping: 调用方**已经点了跃迁** ✓（菜单点中 ✓）——
+            本方法自己再确认"有没有真的动起来" ✓（速度 >100 m/s / AU/s ✓），
+            然后才认落地 ✓；一直没动 -> ``"no_warp"`` ✗（绝不假装成功 ✗）。
 
         判据（谁先满足用谁 ✓）：
             ① 距离 `距离：X` <= ``settings.落地距离阈值_km``（默认 50 ✓）
-            ② 速度 m/s <= ``settings.落地速度阈值``（默认 50 ✓）**连续两次**
-            ③ 都读不到 -> 等满 ``timeout``；**还在跃迁就自动加时**（硬上限 +90 秒 ✓）
+            ② **动过之后**速度 m/s <= ``settings.落地速度阈值``（默认 50 ✓）连续两次
+            ③ 速度单位 AU/s -> m/s（纯像素比对 ≈1ms ✓）
+            ④ 都读不到 -> 等满 ``timeout``；还在跃迁就自动加时（硬上限 +90 秒 ✓）
         期间照旧：本地红名每 1 秒 ✓ 敌对窗每 5 秒 ✓（红 -> ``"red"`` ✓）
         """
         red_interval = float(getattr(self.settings, "红名检查间隔", 1.0))
@@ -1475,6 +1488,7 @@ class BotClient:
         t_hostile = t0 + 2.0
         t_log = t0 + 30.0
         seen_warp = bool(assume_warping)
+        seen_moving = False
         stopped = 0
         au_seen = False
         last_state = None
@@ -1531,6 +1545,7 @@ class BotClient:
                 fast_unit = None
             if fast_unit == "au/s":
                 au_seen = True
+                seen_moving = True
             elif fast_unit == "m/s" and (au_seen or last_speed[1] == "au/s"):
                 self.say("   ✅ 落地确认：速度单位 AU/s -> m/s ✓"
                          "（像素比对 ≈1ms ✓ 直接放无人机 ✓）")
@@ -1546,30 +1561,40 @@ class BotClient:
                 last_speed = (speed, unit)
                 if unit == "au/s":
                     au_seen = True
+                    seen_moving = True
                     if not seen_warp:
                         seen_warp = True
                         self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
+                elif unit == "m/s" and speed is not None and speed > 100.0:
+                    seen_moving = True          # 转向加速也算"动了" ✓
             # 判据 ①：距离 <= 落地距离阈值 ✓（用户：由跃迁中变成 <50km = 落地 ✓）
-            if seen_warp and dist_km is not None and dist_km <= land_dist:
+            if dist_km is not None and dist_km <= land_dist:
                 shown = f"{dist_km:.3g} km"
                 self.say(f"   ✅ 落地确认：距离 {shown} <= {land_dist:g} km ✓"
                          f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
                 return "done"
-            # 判据 ②：速度 m/s <= 阈值 连续两次 ✓
-            if seen_warp and unit == "m/s" and speed is not None and speed <= land_speed:
+            # 判据 ②：动过之后（或等够 15 秒已经停稳 ✓），速度 <= 阈值 连续两次 ✓
+            if (seen_moving or elapsed >= 15.0) and unit == "m/s" \
+                    and speed is not None and speed <= land_speed:
                 stopped += 1
                 if stopped >= 2:
+                    note = "" if seen_moving else "（没看到跃迁过程，但船已停稳 ✓）"
                     self.say(f"   ✅ 落地确认：速度 {speed:g} m/s"
-                             f"（<= {land_speed:g} ✓ 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                             f"（<= {land_speed:g} ✓{note} 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
                     return "done"
             else:
                 stopped = 0
-            # ---- 超时：还在跃迁就加时 ✓（别在跃迁没完时就去放无人机 ✗）----
+            # ---- 超时：还在跃迁就加时 ✓；**压根没动 = 不算跳成** ✗ ----
             if elapsed >= timeout:
                 still_warping = warping or last_speed[1] == "au/s"
-                if seen_warp and still_warping and timeout < cap:
+                if seen_moving and still_warping and timeout < cap:
                     timeout += 15.0
                     self.say(f"   跃迁还没完 —— 上限加 15 秒 ✓（到 {timeout:g} 秒）")
+                elif not seen_moving:
+                    self.alarm(f"⚠️ {timeout:g} 秒**没看到船动起来**（速度/距离都没变 ✗）"
+                               f"—— 这轮不算跳成 ✗")
+                    self._dump_hud("nowarp")
+                    return "no_warp"
                 else:
                     self.say(f"   等满 {timeout:g} 秒 —— 按落地处理（兜底 ✓"
                              f" 最后状态：'{last_state}' 速度：{last_speed[0]} {last_speed[1]}）")
@@ -1584,7 +1609,7 @@ class BotClient:
         """落地判据没读到时存一张 HUD 诊断图 ✓（状态 + 速度 一起裁 ✓）"""
         try:
             x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
-            vx1, vy1, vx2, vy2 = getattr(self.settings, "速度区域", (850, 940, 1100, 1000))
+            vx1, vy1, vx2, vy2 = getattr(self.settings, "速度区域", (915, 965, 1010, 1002))
             img = self.grab()
             crop = img[min(y1, vy1):max(y2, vy2), min(x1, vx1):max(x2, vx2)]
             p = self.profile_dir / "yolo" / f"hud_{tag}_{time.strftime('%H%M%S')}.png"

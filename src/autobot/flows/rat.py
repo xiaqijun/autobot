@@ -141,13 +141,16 @@ class RatFlow(Flow):
             return "skipped"
         bot.ensure_modules(_defense_keys(bot), what="防御装备（跃迁途中提前开 ★）")
 
-        # ---- ④ 等落地（盯本地 ✓；看到「跃迁中」结束就提前走 ✓）----
+        # ---- ④ 等落地（速度/距离判据 ✓ 见 BotClient.wait_landing ✓）----
         why = bot.wait_landing(args.travel, assume_warping=True)
         if why == "cancelled":
             return "cancelled"
         if why == "red":
             bot.escape(no_escape=args.no_escape)
             return "escaped"
+        if why == "no_warp":
+            bot.alarm("⚠️ 没确认跃迁（船一直没动 ✗）—— 这轮不算跳成 ✗")
+            return "skipped"
 
         # ---- ④.5 **落地第一件事：放无人机** ✓（用户：检测到落地直接释放无人机 ✓）----
         try:

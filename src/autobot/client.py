@@ -501,8 +501,8 @@ class BotClient:
             parts_all.append(t2)
             if b[1] + box[1] < 900:              # 状态文字在上、速度在 y≈980 ✓
                 parts_state.append(t2)
-        text = "".join(parts_all).replace(" ", "").lower()
-        state_text = "".join(parts_state).replace(" ", "").lower()
+        text = "".join(parts_all).replace(" ", "").replace(",", "").lower()
+        state_text = "".join(parts_state).replace(" ", "").replace(",", "").lower()
         warping = "跃迁" in state_text
         m = re.search(r"([\d.]+)(au/s|m/s)", text)
         speed: float | None = None
@@ -1213,19 +1213,21 @@ class BotClient:
         用户："应该要检测是否落地" ✓ —— 不再只看「跃迁中」消失
         （跃迁被打断也会消失 ✗ 那不是落地 ✗）：
             ① 先看到「跃迁中」（或速度单位 AU/s）✓
-            ② 跃迁结束后，速度读数 **m/s 且 <= 2**，**连续两次** ✓ -> 才算落地 ✓
+            ② 跃迁结束后，速度读数 **m/s 且 <= settings.落地速度阈值（默认 50）**，
+               **连续两次** ✓ -> 才算落地 ✓（用户："速度 <= 50 就判断为落地" ✓）
             ③ 一直读不到 / 认不到 -> 等满 ``timeout`` 秒兜底 ✓（不卡死 ✓）
         期间照旧：本地红名每 1 秒 ✓ 敌对窗每 5 秒 ✓（红 -> ``"red"`` ✓）
         """
         red_interval = float(getattr(self.settings, "红名检查间隔", 1.0))
         hostile_interval = float(getattr(self.settings, "敌对检查间隔", 5.0))
+        land_speed = float(getattr(self.settings, "落地速度阈值", 50.0))
         t0 = time.monotonic()
         t_red = t0
         t_hostile = t0 + 2.0
         t_log = t0 + 30.0
         seen_warp = False
         stopped = 0
-        self.say(f"等落地（最多 {timeout:g} 秒 ✓ 判据：跃迁结束 + 速度=0 ✓）"
+        self.say(f"等落地（最多 {timeout:g} 秒 ✓ 判据：状态变 <50km 或速度<={land_speed:g} ✓）"
                  f" —— 期间盯本地 ✓")
         while True:
             if self.should_stop is not None and self.should_stop():
@@ -1274,11 +1276,11 @@ class BotClient:
                     self.say(f"   ✅ 落地确认：状态从「跃迁中」变成「{state_text}」✓"
                              f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
                     return "done"
-                if unit == "m/s" and speed is not None and speed <= 2.0:
+                if unit == "m/s" and speed is not None and speed <= land_speed:
                     stopped += 1
                     if stopped >= 2:
-                        self.say(f"   ✅ 落地确认：跃迁结束 + 速度 {speed:g} m/s ✓"
-                                 f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                        self.say(f"   ✅ 落地确认：跃迁结束 + 速度 {speed:g} m/s"
+                                 f"（<= {land_speed:g} ✓ 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
                         return "done"
                 else:
                     stopped = 0

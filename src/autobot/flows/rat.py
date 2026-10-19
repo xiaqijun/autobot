@@ -142,7 +142,7 @@ class RatFlow(Flow):
         bot.ensure_modules(_defense_keys(bot), what="防御装备（跃迁途中提前开 ★）")
 
         # ---- ④ 等落地（盯本地 ✓；看到「跃迁中」结束就提前走 ✓）----
-        why = bot.wait_landing(args.travel)
+        why = bot.wait_landing(args.travel, assume_warping=True)
         if why == "cancelled":
             return "cancelled"
         if why == "red":

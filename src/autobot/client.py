@@ -46,6 +46,24 @@ from .vision import Matcher
 from .window import find_eve_clients, input_focus, is_clickable, restore_window
 from .window import ensure_foreground
 
+def _drone_attacking(in_space: int, text: str, red: float, thresh: float) -> bool:
+    """无人机在不在攻击 ✓（文字优先 ✓，红色标记兜底 ✓）
+
+    实测窗文（2026-10-19 真打）::
+
+        太空中的无人机（2/4）… 加达里海军金星*>空闲 加达里海军金星*>空闲
+
+    -> ``空闲`` 出现 = 有无人机没在打 ✗（这时要补锁 ✓）
+    """
+    if in_space <= 0:
+        return False
+    if "空闲" in text:
+        return False
+    if "攻击" in text:
+        return True
+    return red >= thresh
+
+
 __all__ = ["BotClient"]
 
 
@@ -504,7 +522,8 @@ class BotClient:
                             & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 90))
                     red = float(mask.mean())
             thresh = float(getattr(self.settings, "无人机攻击红色占比", 0.004))
-            attacking = bool(in_space) and red >= thresh
+            # 用户实测窗文（2026-10-19）：「加达里海军金星*>空闲」✓ —— 文字最直接 ✓
+            attacking = _drone_attacking(in_space, text, red, thresh)
             return {"in_space": in_space, "attacking": attacking,
                     "red": red, "text": text}
 
@@ -702,17 +721,29 @@ class BotClient:
             return self.click_menu_text(x=cx, y=cy, pick="orbit")
 
     def lock_and_attack(self, row_rec: dict) -> bool:
-        """锁定那一行（**总览里单击 = 锁定** ✓）-> 按无人机攻击键 ✓
+        """右键那一行 -> **读文字点「锁定目标」** ✓ -> 等锁好 -> 按无人机攻击键 ✓
 
-        用户："如果无人机空闲，则需要主动锁定，然后派出无人机攻击" ✓
-        （重复无害：已锁的再点一下不占槽 ✓ 目标被打死时锁自动消失 ✓）
+        用户实测（2026-10-19 真打）：**总览单击只是选中，不是锁定** ✗ ——
+        按了 F 无人机还是「空闲」✗。锁定改走右键菜单的文字项 ✓（和跃迁/环绕同一条路 ✓）。
+        锁定需要时间 ✓（进度条）—— **等 2 秒再按 F** ✓（按早了白按 ✗）。
+        兜底：菜单没读到「锁定」-> 单击选中 + 直接按 F ✓（万一你的客户端是单击锁定 ✓
+        或目标已经锁好了 ✓ —— 已锁的菜单项是「解锁」✗ 不会被点到 ✓）
         """
         b = row_rec["框"]
         row = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
                       bottom=(b[1] + b[3]) // 2 + 6, x1=b[0], x2=b[2])
+        cx = (row.x1 + row.x2) // 2
+        cy = (row.top + row.bottom) // 2
+        locked = False
         with self.focus():
             human_pause(self.rng, (0.15, 0.3))
-            click_row(self.client, self.km(), row, rng=self.rng)   # 单击 = 锁定 ✓
+            self._right_click_at(cx, cy)
+            locked = self.click_menu_text(x=cx, y=cy, pick="lock")
+            if not locked:
+                self.close_menu_safe()
+                click_row(self.client, self.km(), row, rng=self.rng)
+        # 锁上要时间 ✓ —— 等 2 秒 ✓
+        time.sleep(2.0)
         key = str(getattr(self.settings, "无人机攻击", "f") or "")
         if key:
             self.press([key], what="无人机攻击")
@@ -981,6 +1012,18 @@ class BotClient:
                                       rx0 + hit_b[0], rx0 + hit_b[2],
                                       ry0 + (hit_b[1] + hit_b[3]) // 2))
                     continue
+                if pick == "lock":
+                    # 用户实测（2026-10-19 真打）：**总览单击 = 只是选中** ✗
+                    # 锁定只在右键菜单里 ✓（「锁定目标」✓；已锁的会显示「解锁」✗ 不匹配 ✓）
+                    if "锁定" in flat:
+                        y_top = min(c[0] for c in row)
+                        hit_t, hit_b = next(
+                            ((t2, bx) for _y, t2, bx in row if "锁定" in t2),
+                            (flat, row[0][2]))
+                        cands.append((y_top, hit_t,
+                                      rx0 + hit_b[0], rx0 + hit_b[2],
+                                      ry0 + (hit_b[1] + hit_b[3]) // 2))
+                    continue
                 # **实测血案** ✗：右键落点是随机的 -> 菜单有时开在偏右 ✗ ->
                 # OCR 区域里混进左侧没被菜单盖住的**扫描器文字** ✗，
                 # 和菜单项并成同一行 -> 整行变成 "若岩跃迁至》>" 这种 ✗
@@ -1054,6 +1097,8 @@ class BotClient:
                        "先在游戏里：右键 -> 跃迁至 ▶ -> 设置默认距离 ✓")
         elif pick == "orbit":
             self.say("  菜单里没读到「环绕」项 ✗（菜单没弹出来？）")
+        elif pick == "lock":
+            self.say("  菜单里没读到「锁定」项 ✗（菜单没弹出来？）")
         else:
             self.say("  菜单里没读到「跃迁至0m内」✗（菜单没弹出来 / 被挡了？）")
         return False
@@ -1357,8 +1402,8 @@ class BotClient:
                 t_log = now + 60
             time.sleep(0.25)
 
-    def wait_landing(self, timeout: float, *,
-                     what: str = "跃迁在途 + 落地") -> str:
+    def wait_landing(self, timeout: float, *, what: str = "跃迁在途 + 落地",
+                     assume_warping: bool = False) -> str:
         """等落地：**判据 = HUD 距离 <= 50 km / 速度 <= 50 m/s** ✓ —— ``timeout`` 只是上限 ✓
 
         实测原文（2026-10-19）::
@@ -1366,6 +1411,10 @@ class BotClient:
             跃迁引擎启动…距离：5.39au   -> 在飞 ✓
             跃迁引擎启动…距离：29.613km -> **<=50km = 落地 ✓**（用户口径 ✓）
             落地后「跃迁引擎启动」还可能挂着 ✗ 所以**不看"跃迁"两个字** ✗
+
+        :param assume_warping: 调用方**已经验证过跃迁真的开始了** ✓（扫描器距离在变小 ✓）——
+            这时不再强求先看到 HUD 的「跃迁」字样 ✗（实测这行**时有时无** ✗，
+            23:45 那发就是被这条卡住、落地了还不认 ✗✗）。
 
         判据（谁先满足用谁 ✓）：
             ① 距离 `距离：X` <= ``settings.落地距离阈值_km``（默认 50 ✓）
@@ -1381,7 +1430,7 @@ class BotClient:
         t_red = t0
         t_hostile = t0 + 2.0
         t_log = t0 + 30.0
-        seen_warp = False
+        seen_warp = bool(assume_warping)
         stopped = 0
         last_state = None
         last_speed: tuple[float | None, str] = (None, "")

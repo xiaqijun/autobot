@@ -1024,16 +1024,18 @@ class BotClient:
 
     def watch(self, seconds: float, *, what: str, red_interval: float | None = None,
               mod_check=None, on_mod_off=None, mod_interval: float | None = None,
-              stop_when=None, tick=None) -> str:
+              stop_when=None, tick=None, stop_after: float = 20.0,
+              stop_interval: float = 6.0) -> str:
         """等 ``seconds`` 秒，**顺便一直盯着** ✓ -> ``"done"`` / ``"red"`` / ``"cancelled"``
 
         * 每 ``red_interval`` 秒看一次本地（红名 -> 立刻返回 ``"red"`` ✓）
           —— 不动键鼠 ✓ 抓屏能穿透遮挡 ✓ 不必抢焦点 ✓
         * 给了 ``mod_check`` 就每 ``mod_interval`` 秒复查一次装备 ——
           掉了就报警 + 调 ``on_mod_off()`` 重开 ✓（然后接着等 ✓）
-        * 给了 ``stop_when`` 就每 6 秒问一次"结束了吗" ✓ —— 返回 True 就**提前收工** ✓
-          （用户："何时停止刷怪也没有检测啊" ✓ —— 判据 = 「刷怪」窗读不到怪了 ✓；
-          **至少 20 秒后**才许判结束 ✗ —— 防落地瞬间窗口还没刷出来就误判 ✓）
+        * 给了 ``stop_when`` 就每 ``stop_interval`` 秒问一次"结束了吗" ✓ ——
+          返回 True 就**提前收工** ✓；``stop_after`` 之前不问 ✓
+          （默认 20 秒后才许判结束 ✗ —— 防落地瞬间窗口还没刷出来就误判 ✓；
+          落地检测 :meth:`wait_landing` 会调小这两个值 ✓）
         * 给了 ``tick`` 就每 6 秒顺手跑一下 ✓（刷怪用它在"无人机空闲"时
           主动锁定 + 派机攻击 ✓；不动键鼠的轮次它自己会跳过 ✓）
         * 设了 :attr:`should_stop` 且它返回 ``True`` -> 立刻返回 ``"cancelled"`` ✓
@@ -1046,7 +1048,7 @@ class BotClient:
         t_red = t0
         t_mod = t0 + mod_interval
         t_log = t0 + 30
-        t_stop = t0 + 20.0                       # 至少 20 秒后才许判"结束" ✓
+        t_stop = t0 + stop_after               # 至少等这么久才许判"结束" ✓
         t_tick = t0 + 6.0                        # 顺手动作（补锁之类 ✓）
         t_hostile = t0 + 2.0                     # 敌对总览窗（没建窗就自动跳过 ✓）
         self.say(f"等 {seconds:g} 秒（{what}）—— 期间每 {red_interval:g} 秒看一眼本地 ✓")
@@ -1074,7 +1076,7 @@ class BotClient:
                 except Exception as exc:
                     self.say(f"⚠️ 顺手动作失败（{exc}）—— 稍后再试")
             if stop_when is not None and now >= t_stop:
-                t_stop = now + 6.0
+                t_stop = now + stop_interval
                 try:
                     if stop_when():
                         self.say(f"  {what}：结束了 ✓ —— 提前收工 ✓")
@@ -1107,6 +1109,37 @@ class BotClient:
                 self.say(f"  （{what}还剩 {max(0.0, left):.0f} 秒）")
                 t_log = now + 60
             time.sleep(0.25)
+
+    def wait_landing(self, timeout: float, *,
+                     what: str = "跃迁在途 + 落地") -> str:
+        """等落地：**「跃迁中」一消失就提前走** ✓ —— ``timeout`` 只是上限 ✓
+
+        用户："跃迁怎么要检测45s" ✓ —— 45 秒从**固定时长**改成**最长时长** ✓。
+        做法：盯 HUD 状态区（和「环绕中」同一块 ✓）：
+            先看到「跃迁中」✓ -> 它消失 = 到站 ✓ **立刻**返回 ``"done"`` ✓
+            一直没看到 / 读失败 -> 等满 ``timeout`` 秒兜底 ✓（不卡死 ✓）
+        期间照旧：本地红名 1 秒一查 ✓ 敌对窗 5 秒一查 ✓（红 -> ``"red"`` ✓）
+        """
+        seen = False
+
+        def landed() -> bool:
+            nonlocal seen
+            try:
+                warping = self.is_warping()
+            except Exception:
+                return False
+            if warping:
+                if not seen:
+                    seen = True
+                    self.say("   HUD：跃迁中 ✓ —— 等它结束就是落地 ✓")
+                return False
+            if seen:
+                self.say("   HUD：「跃迁中」消失 -> 落地了 ✓ 提前进下一步 ✓")
+                return True
+            return False
+
+        return self.watch(timeout, what=what, stop_when=landed,
+                          stop_after=8.0, stop_interval=2.0)
 
     # ================= 预检 =================
 

@@ -7,7 +7,7 @@
     ① 读扫描器（OCR ✓ 不动键鼠）-> 挑**最近的废弃古斯塔斯老巢**
     ② 点那一行 -> 右键 -> 跃迁至 0 m 内
     ③ 途中：开防御装备 ★（**先看状态**，已开的不按 ✓）
-    ④ 等落地（--travel 秒）—— 期间每 1 秒盯本地（红名 -> 应急 ✓）
+    ④ 等落地（最多 --travel 秒 ✓ 看到「跃迁中」结束就提前走 ✓）—— 期间每 1 秒盯本地（红名 -> 应急 ✓）
     ⑤ 放无人机（Shift+F）
     ⑥ 攻击装备（``settings.攻击装备`` 填了才开 ✓）
     ⑦ 打（--farm 秒）—— 每 1 秒盯本地、每 60 秒复查防御 ✓
@@ -141,8 +141,8 @@ class RatFlow(Flow):
             return "skipped"
         bot.ensure_modules(_defense_keys(bot), what="防御装备（跃迁途中提前开 ★）")
 
-        # ---- ④ 等落地（盯本地 ✓）----
-        why = bot.watch(args.travel, what="跃迁在途 + 落地")
+        # ---- ④ 等落地（盯本地 ✓；看到「跃迁中」结束就提前走 ✓）----
+        why = bot.wait_landing(args.travel)
         if why == "cancelled":
             return "cancelled"
         if why == "red":

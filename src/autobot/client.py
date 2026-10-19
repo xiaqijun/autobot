@@ -870,6 +870,12 @@ class BotClient:
             self.say("检查：**已经在环绕了** ✓ —— 不重复下令 ✓"
                      "（用户：在环绕就不需要其他操作 ✓）")
             return True
+        try:
+            if self.speed_unit_fast() == "au/s":
+                self.say("环绕：还在跃迁里（AU/s）✗ —— 这一下先不环绕 ✓")
+                return False
+        except Exception:
+            pass
         for cls, cn in (("prod", "残骸"), ("spawn", "怪")):
             try:
                 rows = self._table_rows(self._win_box(cls, cn))
@@ -1061,8 +1067,32 @@ class BotClient:
         return self.press(todo, what=f"开{what}")
 
     def launch_drones(self) -> list:
-        """放无人机（``settings.放无人机`` ✓）"""
-        return self.press([getattr(self.settings, "放无人机", "shift+f")], what="放无人机")
+        """放无人机（``settings.放无人机`` ✓）-> **确认真的出去了** ✓ 没出去再补一次 ✓
+
+        2026-10-20 实弹踩过 ✗：**还在跃迁通道里**就按 Shift+F -> 游戏把按键吃掉 ✗
+        -> 一架都没出去 ✗（日志却写着 ✓ shift+f ✗）。
+        所以：按完看无人机窗 ✓（太空里 >0 架 ✓）；还是 0 -> 0.6 秒后再按一次 ✓。
+        """
+        out: list = []
+        for attempt in range(2):
+            out = self.press([getattr(self.settings, "放无人机", "shift+f")],
+                             what="放无人机")
+            time.sleep(0.8)
+            try:
+                st = self.drones_status()
+            except Exception:
+                st = None
+            if st is None:
+                return out
+            n = int(st.get("in_space") or 0)
+            if n > 0:
+                self.say(f"   ✓ 无人机出去了 {n} 架 ✓")
+                return out
+            if attempt == 0:
+                self.say("   ⚠️ 舱里还是 0 架 —— 再按一次 ✓（可能刚才还在跃迁里 ✗）")
+                time.sleep(0.6)
+        self.say("   ⚠️ 两次都没放出去 ✗ —— 手动看一眼 ✗")
+        return out
 
     def recall_drones(self) -> list:
         """收无人机（``settings.收无人机`` ✓）"""
@@ -1649,6 +1679,7 @@ class BotClient:
         t_log = t0 + 30.0
         seen_warp = bool(assume_warping)
         seen_moving = False
+        warned_tunnel = False
         stopped = 0
         au_seen = False
         last_state = None
@@ -1727,12 +1758,22 @@ class BotClient:
                         self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
                 elif unit == "m/s" and speed is not None and speed > 100.0:
                     seen_moving = True          # 转向加速也算"动了" ✓
-            # 判据 ①：距离 <= 落地距离阈值 ✓（用户：由跃迁中变成 <50km = 落地 ✓）
+            # 判据 ①：距离 <= 落地距离阈值 ✓ —— **但还在跃迁通道里不算** ✗
+            # （实测 2026-10-20：HUD 的"距跃迁通道终点距离：6.12km" = 还在通道里 ✗，
+            #   这时候放无人机 / 右键全被游戏吃掉 ✗✗）
             if dist_km is not None and dist_km <= land_dist:
-                shown = f"{dist_km:.3g} km"
-                self.say(f"   ✅ 落地确认：距离 {shown} <= {land_dist:g} km ✓"
-                         f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
-                return "done"
+                in_tunnel = ("跃迁通道" in state_text
+                             or fast_unit == "au/s" or last_speed[1] == "au/s")
+                if not in_tunnel:
+                    shown = f"{dist_km:.3g} km"
+                    self.say(f"   ✅ 落地确认：距离 {shown} <= {land_dist:g} km ✓"
+                             f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                    time.sleep(0.6)          # 出通道的收尾 ✓
+                    return "done"
+                if not warned_tunnel:
+                    warned_tunnel = True
+                    self.say(f"   距离 {dist_km:.3g} km —— 还在跃迁通道里 ✗ "
+                             f"等速度出来再算落地 ✓")
             # 判据 ②：动过之后（或等够 15 秒已经停稳 ✓），速度 <= 阈值 连续两次 ✓
             if (seen_moving or elapsed >= 15.0) and unit == "m/s" \
                     and speed is not None and speed <= land_speed:

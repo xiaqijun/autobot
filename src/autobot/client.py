@@ -40,6 +40,7 @@ from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, window_detect
 from .actions import grab_frame
 from .human import human_pause
 from .jdkey import JDKeyDevice
+from .screen_profile import PROFILE_VERSION, ScreenProfile, profile_path
 from .roster import click_row, ctrl_click_row
 from .scanner import ScanRow
 from .vision import Matcher
@@ -153,6 +154,8 @@ class BotClient:
         """敌对窗上一次（图, 行数, 时间）—— 同理：窗里没变就不重跑 OCR ✓"""
         self._patch_cache: dict = {}
         """通用差分缓存 ✓（键 -> (图, 结果, 时间)）—— 总览/无人机窗等 ✓"""
+        self._profile: ScreenProfile | None = None
+        """界面档案 ✓（通用格式 ✓ 一个角色一份 ✓ 懒加载 ✓）"""
 
     # ================= 连上 / 收工 =================
 
@@ -298,7 +301,37 @@ class BotClient:
         img = self._ensure_grabber().latest()
         if img is None:
             raise RuntimeError("抓不到画面（窗口最小化了？）")
+        if self._profile is not None:
+            h, w = img.shape[:2]
+            if (w, h) != self._profile.viewport:
+                self._profile.set_viewport(w, h)   # 换分辨率：比例坐标自动跟着缩放 ✓
         return img
+
+    # ================= 界面档案（通用格式 ✓）=================
+
+    @property
+    def profile(self) -> ScreenProfile:
+        """当前客户端的界面档案 ✓（``ui_profiles/profiles/<角色名>.json`` ✓）
+
+        * 角色名从窗口标题 ``EVE - <角色名>`` 自动读 ✓（不用手填 ✓）
+        * 坐标**归一化** ✓ —— 换分辨率照样能用 ✓
+        * 懒加载 ✓：第一次用到才读文件 ✓
+        """
+        if self._profile is None:
+            char = str(getattr(self.client, "character", "") or "default")
+            try:
+                w, h = self.client.size
+            except Exception:
+                w, h = 1920, 1032
+            self._profile = ScreenProfile.load(
+                profile_path(self.profile_dir, char),
+                character=char, viewport=(int(w), int(h)))
+        return self._profile
+
+    def _region(self, name: str, default) -> tuple[int, int, int, int]:
+        """固定读取区：**档案优先** ✓ 没有才用 settings 默认 ✓"""
+        r = self.profile.rect("regions", name)
+        return r if r else tuple(int(v) for v in default)
 
     def windows(self, *, refresh: bool = False) -> dict:
         """7 个窗口的矩形 ✓ —— YOLO 跑在**子进程**（结果缓存 + 落盘 ✓）
@@ -322,18 +355,34 @@ class BotClient:
         self._detected = set(wins)
         self._last_refresh = time.monotonic()
         self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
+        prof = self.profile
+        # 现场认到的 -> 写进**界面档案** ✓（通用格式 ✓ 这个角色一份 ✓）
+        for c, b in wins.items():
+            prof.set_rect("windows", c, tuple(int(v) for v in b))
+        prof.save()
+        # 这次没认到的：档案优先 ✓（别的客户端/上次标定的坐标 ✓）-> windows.json 老兜底 ✓
+        filled: list[str] = []
+        for c in window_detect.CLASSES:
+            if c in wins:
+                continue
+            box = prof.rect("windows", c)
+            if box is not None:
+                wins[c] = list(box)
+                filled.append(window_detect.CLASS_CN.get(c, c))
         p = self.profile_dir / "yolo" / "windows.json"
         try:
             old = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             old = {}
-        filled = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+        legacy = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
                   if c not in wins and c in old]
         for c in window_detect.CLASSES:
             if c not in wins and c in old:
                 wins[c] = old[c]
         if filled:
-            self.say(f"   （{'、'.join(filled)} 这次没认到 —— 先用上次的坐标 ✓）")
+            self.say(f"   （{'、'.join(filled)} 这次没认到 —— 用界面档案里的坐标 ✓）")
+        if legacy:
+            self.say(f"   （{'、'.join(legacy)} 档案里也没有 —— 用 windows.json 老坐标 ✓）")
         self._windows = wins
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -616,7 +665,8 @@ class BotClient:
         空窗（"没有发现任何东西"）-> 0 ✓；读失败 -> None（跳过不误报 ✓）
         **带缓存**：窗里画面没变 -> 直接给上次答案 ✓（OCR 1.4 秒 -> <1ms ✓）
         """
-        box = getattr(self.settings, "敌对视窗区域", ())
+        box = self.profile.rect("regions", "hostile") or getattr(
+            self.settings, "敌对视窗区域", ())
         if not box or len(box) != 4:
             return None
         box = tuple(int(v) for v in box)
@@ -654,8 +704,8 @@ class BotClient:
         缓存判据 = 状态区画面没变（像素比对 ✓）—— 没变直接给上次结果 ✓。
         **小字单独一块读 + 放大 1.5 倍** ✓（和速度挤一个大区域会漏读 ✗✗）。
         """
-        x1, y1, x2, y2 = getattr(
-            self.settings, "环绕中区域", (860, 720, 1080, 810))
+        x1, y1, x2, y2 = self._region(
+            "hud_state", getattr(self.settings, "环绕中区域", (860, 720, 1080, 810)))
         img = self.grab()
         patch = img[y1:y2, x1:x2]
         now = time.monotonic()
@@ -682,8 +732,8 @@ class BotClient:
         单独一块 + 放大 1.5 倍 ✓（和状态挤一起会互相拖累 ✗）。
         返回 ``(数值, 单位)``；读不到 -> ``(None, "")`` ✓
         """
-        x1, y1, x2, y2 = getattr(
-            self.settings, "速度区域", (915, 965, 1010, 1002))
+        x1, y1, x2, y2 = self._region(
+            "hud_speed", getattr(self.settings, "速度区域", (930, 970, 1000, 1000)))
         img = self.grab()
         patch = img[y1:y2, x1:x2]
         now = time.monotonic()
@@ -727,8 +777,8 @@ class BotClient:
         -> 文字里能对上目标名 = **真的锁上了** ✓（判据由调用方做 ✓）
         区域 ``settings.锁定图标区域``；读不到 -> ``""`` ✓
         """
-        box = tuple(int(v) for v in getattr(
-            self.settings, "锁定图标区域", (1540, 24, 1730, 230)))
+        box = self._region(
+            "lock_icon", getattr(self.settings, "锁定图标区域", (1540, 24, 1730, 230)))
         x1, y1, x2, y2 = box
         img = self.grab()
         patch = img[y1:y2, x1:x2]
@@ -749,8 +799,8 @@ class BotClient:
         """
         if not self._speed_units:
             return None
-        x1, y1, x2, y2 = getattr(
-            self.settings, "速度区域", (915, 965, 1010, 1002))
+        x1, y1, x2, y2 = self._region(
+            "hud_speed", getattr(self.settings, "速度区域", (930, 970, 1000, 1000)))
         try:
             img = self.grab()[y1:y2, x1:x2]
             big = cv2.resize(img, None, fx=1.5, fy=1.5,
@@ -1694,8 +1744,10 @@ class BotClient:
     def _dump_hud(self, tag: str) -> None:
         """落地判据没读到时存一张 HUD 诊断图 ✓（状态 + 速度 一起裁 ✓）"""
         try:
-            x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
-            vx1, vy1, vx2, vy2 = getattr(self.settings, "速度区域", (915, 965, 1010, 1002))
+            x1, y1, x2, y2 = self._region(
+                "hud_state", getattr(self.settings, "环绕中区域", (860, 720, 1080, 810)))
+            vx1, vy1, vx2, vy2 = self._region(
+                "hud_speed", getattr(self.settings, "速度区域", (930, 970, 1000, 1000)))
             img = self.grab()
             crop = img[min(y1, vy1):max(y2, vy2), min(x1, vx1):max(x2, vx2)]
             p = self.profile_dir / "yolo" / f"hud_{tag}_{time.strftime('%H%M%S')}.png"
@@ -1735,6 +1787,21 @@ class BotClient:
                 else:
                     self.say(f"⚠️ 没认到：{'、'.join(missing)}"
                              f"（关着？被压住？布局变了要重跑训练 ✓）")
+
+        # ---- 界面档案（通用格式 ✓）：窗口 ✓ + 固定区域 ✓ 一起落盘 ✓ ----
+        prof = self.profile
+        for name, default in (
+            ("hud_state", getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))),
+            ("hud_speed", getattr(self.settings, "速度区域", (930, 970, 1000, 1000))),
+            ("lock_icon", getattr(self.settings, "锁定图标区域", (1540, 24, 1730, 230))),
+            ("hostile", getattr(self.settings, "敌对视窗区域", ())),
+        ):
+            if default and len(default) == 4:
+                prof.set_rect("regions", name, tuple(int(v) for v in default))
+        prof.save()
+        self.say(f"界面档案：{prof.path.name} ✓（通用格式 v{PROFILE_VERSION} ✓ "
+                 f"{prof.viewport[0]}x{prof.viewport[1]} ✓ "
+                 f"角色：{prof.character or '—'} ✓）")
 
         rows = self.read_anomalies()
         keepers = sorted((r for r in rows if r["keep"]),

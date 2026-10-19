@@ -76,6 +76,12 @@ class BotClient:
         self._matcher: Matcher | None = None
         self._ocr: ocr_mod.OcrClient | None = None
         self._windows: dict | None = None
+        self._grabber = None
+        """常驻抓帧会话 ✓（:meth:`grab` 零等待取最新帧 —— 老做法每次重建 ✗ 一帧要 0.3~0.8 秒 ✗）"""
+        self._hud_cache = None
+        """HUD 状态区上一次（图, 结果, 时间）—— 画面没变就不重跑 OCR ✓（1~3 秒 -> <1ms ✓）"""
+        self._hostile_cache = None
+        """敌对窗上一次（图, 行数, 时间）—— 同理：窗里没变就不重跑 OCR ✓"""
 
     # ================= 连上 / 收工 =================
 
@@ -112,6 +118,12 @@ class BotClient:
             except Exception:
                 pass
             self._ocr = None
+        if self._grabber is not None:
+            try:
+                self._grabber.close()
+            except Exception:
+                pass
+            self._grabber = None
 
     def __enter__(self) -> "BotClient":
         return self
@@ -184,9 +196,38 @@ class BotClient:
 
     # ================= 画面 / 窗口 =================
 
+    def _ensure_grabber(self):
+        """常驻抓帧会话 ✓（建一次用到底 —— 断了就重建 ✓）"""
+        from .screengrab import WindowGrabber
+
+        g = self._grabber
+        if g is not None and g.is_alive and g.latest() is not None:
+            return g
+        if g is not None:
+            try:
+                g.close()
+            except Exception:
+                pass
+        g = WindowGrabber(self.client.hwnd, fps=15.0)
+        if not g.wait_ready(8.0):
+            try:
+                g.close()
+            except Exception:
+                pass
+            raise RuntimeError("抓不到画面（窗口最小化了？）")
+        self._grabber = g
+        return g
+
     def grab(self):
-        """抓一帧（**不抢焦点** ✓ 抓屏能穿透遮挡 ✓）"""
-        return grab_frame(self.client, settle=0.3).image
+        """抓一帧（**零等待** ✓ 不抢焦点 ✓ 抓屏能穿透遮挡 ✓）
+
+        常驻抓帧会话：最新帧最多旧 ~67ms（15 fps ✓）——
+        比老做法（每次重建会话 + 睡 0.3 秒 ✗）快**一个量级** ✓
+        """
+        img = self._ensure_grabber().latest()
+        if img is None:
+            raise RuntimeError("抓不到画面（窗口最小化了？）")
+        return img
 
     def windows(self, *, refresh: bool = False) -> dict:
         """7 个窗口的矩形 ✓ —— YOLO 跑在**子进程**（结果缓存 + 落盘 ✓）
@@ -396,42 +437,97 @@ class BotClient:
 
         用户："加上环绕检测，如果在环绕了，就不需要其他操作了" ✓
         读失败/认不到 -> 按"没在绕"处理 ✗（保守 ✓）
+        （走 :meth:`hud_status` 的缓存 ✓ —— 画面没变时 ≈ 毫秒级 ✓）
         """
-        x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
         try:
-            items = self.ocr.read(self.grab(), region=(x1, y1, x2, y2))
+            _w, _s, _u, state_text = self.hud_status()
         except Exception:
             return False
-        text = "".join(t for t, _s, _b in items).replace(" ", "")
-        return "环绕中" in text
+        return "环绕" in state_text
 
     def hostiles_on_grid(self) -> int | None:
         """「敌对」总览窗里有几行 ✓（``None`` = 没建窗没标定 ✓ 跳过 ✓）
 
         用户："要不要加个敌对总览检测框" ✓ —— 行数 >0 = 人到你脸上了 ✗。
         空窗（"没有发现任何东西"）-> 0 ✓；读失败 -> None（跳过不误报 ✓）
+        **带缓存**：窗里画面没变 -> 直接给上次答案 ✓（OCR 1.4 秒 -> <1ms ✓）
         """
         box = getattr(self.settings, "敌对视窗区域", ())
         if not box or len(box) != 4:
             return None
+        box = tuple(int(v) for v in box)
+        x1, y1, x2, y2 = box
+        img = self.grab()
+        patch = img[y1:y2, x1:x2]
+        now = time.monotonic()
+        cache = self._hostile_cache
+        if cache is not None:
+            old_patch, old_val, stamp = cache
+            if (old_patch.shape == patch.shape and now - stamp < 8.0
+                    and float(cv2.absdiff(old_patch, patch).mean()) < 1.5):
+                return old_val
         try:
-            return len(self._table_rows(tuple(int(v) for v in box)))
+            n = len(self._table_rows(box))
         except Exception:
             return None
+        self._hostile_cache = (patch.copy(), n, now)
+        return n
+
+    def hud_status(self) -> tuple[bool, float | None, str, str]:
+        """读 HUD：**是否「跃迁中」+ 速度 + 状态文字** ✓（带缓存 ✓ 毫秒级 ✓）
+
+        缓存判据 = **状态区那块画面没变**（像素比对 ✓ 比 OCR 快三个数量级 ✓）——
+        没变就直接用上次结果 ✓（省掉 1~3 秒 ✗）；状态一变立刻重认 ✓。
+        所以「等落地」循环绝大多数轮次是**毫秒级**的 ✓。
+        """
+        box = tuple(int(v) for v in getattr(
+            self.settings, "状态速度区域", (850, 720, 1100, 1000)))
+        img = self.grab()
+        sx1, sy1, sx2, sy2 = getattr(
+            self.settings, "环绕中区域", (860, 720, 1080, 810))
+        patch = img[sy1:sy2, sx1:sx2]
+        now = time.monotonic()
+        cache = self._hud_cache
+        if cache is not None:
+            old_patch, old_result, stamp = cache
+            if (old_patch.shape == patch.shape and now - stamp < 8.0
+                    and float(cv2.absdiff(old_patch, patch).mean()) < 1.5):
+                return old_result
+        items = self.ocr.read(img, region=box)
+        parts_state: list[str] = []
+        parts_all: list[str] = []
+        for t, _s, b in items:
+            t2 = t.strip()
+            parts_all.append(t2)
+            if b[1] + box[1] < 900:              # 状态文字在上、速度在 y≈980 ✓
+                parts_state.append(t2)
+        text = "".join(parts_all).replace(" ", "").lower()
+        state_text = "".join(parts_state).replace(" ", "").lower()
+        warping = "跃迁" in state_text
+        m = re.search(r"([\d.]+)(au/s|m/s)", text)
+        speed: float | None = None
+        unit = ""
+        if m:
+            try:
+                speed, unit = float(m.group(1)), m.group(2)
+            except ValueError:
+                speed, unit = None, ""
+        result = (warping, speed, unit, state_text)
+        self._hud_cache = (patch.copy(), result, now)
+        return result
 
     def is_warping(self) -> bool:
         """船在不在跃迁中 ✓（和「环绕中」同一块 HUD 状态区 ✓ 找「跃迁」✓）
 
         跑路用：点完菜单还得**确认真起跳了** ✗（用户："跑路时做好朝向" ✓ ——
         朝没朝对看结果最实在 ✓：状态区出现「跃迁中」= 真的走了 ✓）
+        （走 :meth:`hud_status` 的缓存 ✓ —— 循环里等它出现/消失 ≈ 毫秒级 ✓）
         """
-        x1, y1, x2, y2 = getattr(self.settings, "环绕中区域", (860, 720, 1080, 810))
         try:
-            items = self.ocr.read(self.grab(), region=(x1, y1, x2, y2))
+            warping, _s, _u, _t = self.hud_status()
         except Exception:
             return False
-        text = "".join(t for t, _s, _b in items).replace(" ", "")
-        return "跃迁" in text
+        return warping
 
     def orbit_first(self) -> bool:
         """环绕：**有残骸绕残骸** ✗，没有就绕**第一只怪** ✓（环绕距离用游戏默认 ✓）
@@ -1112,34 +1208,84 @@ class BotClient:
 
     def wait_landing(self, timeout: float, *,
                      what: str = "跃迁在途 + 落地") -> str:
-        """等落地：**「跃迁中」一消失就提前走** ✓ —— ``timeout`` 只是上限 ✓
+        """等落地：**真判据 = 跃迁结束 + 速度归零** ✓ —— ``timeout`` 只是上限 ✓
 
-        用户："跃迁怎么要检测45s" ✓ —— 45 秒从**固定时长**改成**最长时长** ✓。
-        做法：盯 HUD 状态区（和「环绕中」同一块 ✓）：
-            先看到「跃迁中」✓ -> 它消失 = 到站 ✓ **立刻**返回 ``"done"`` ✓
-            一直没看到 / 读失败 -> 等满 ``timeout`` 秒兜底 ✓（不卡死 ✓）
-        期间照旧：本地红名 1 秒一查 ✓ 敌对窗 5 秒一查 ✓（红 -> ``"red"`` ✓）
+        用户："应该要检测是否落地" ✓ —— 不再只看「跃迁中」消失
+        （跃迁被打断也会消失 ✗ 那不是落地 ✗）：
+            ① 先看到「跃迁中」（或速度单位 AU/s）✓
+            ② 跃迁结束后，速度读数 **m/s 且 <= 2**，**连续两次** ✓ -> 才算落地 ✓
+            ③ 一直读不到 / 认不到 -> 等满 ``timeout`` 秒兜底 ✓（不卡死 ✓）
+        期间照旧：本地红名每 1 秒 ✓ 敌对窗每 5 秒 ✓（红 -> ``"red"`` ✓）
         """
-        seen = False
-
-        def landed() -> bool:
-            nonlocal seen
+        red_interval = float(getattr(self.settings, "红名检查间隔", 1.0))
+        hostile_interval = float(getattr(self.settings, "敌对检查间隔", 5.0))
+        t0 = time.monotonic()
+        t_red = t0
+        t_hostile = t0 + 2.0
+        t_log = t0 + 30.0
+        seen_warp = False
+        stopped = 0
+        self.say(f"等落地（最多 {timeout:g} 秒 ✓ 判据：跃迁结束 + 速度=0 ✓）"
+                 f" —— 期间盯本地 ✓")
+        while True:
+            if self.should_stop is not None and self.should_stop():
+                self.say("被要求停下（等落地）✓")
+                return "cancelled"
+            now = time.monotonic()
+            elapsed = now - t0
+            if elapsed >= timeout:
+                self.say(f"   等满 {timeout:g} 秒 —— 按落地处理（兜底 ✓ 没读到判据 ✗）")
+                return "done"
+            # ---- 危险检查（红名 1 秒 / 敌对窗 5 秒 ✓）----
+            if now >= t_hostile:
+                t_hostile = now + hostile_interval
+                try:
+                    n = self.hostiles_on_grid()
+                except Exception:
+                    n = None
+                if n:
+                    self.alarm(f"⚠️ 敌对总览里有人了（{n} 行）—— **立刻跑** ✗")
+                    return "red"
+            if now >= t_red:
+                t_red = now + red_interval
+                try:
+                    rows = self.enemies_in_local()
+                except Exception as exc:
+                    self.say(f"⚠️ 看本地失败（{exc}）—— 稍后再看")
+                    rows = []
+                if rows:
+                    total = sum(b - a + 1 for a, b, _ in rows)
+                    self.alarm(f"本地出现红名！{len(rows)} 段红色（共 {total} 行扫描线）")
+                    return "red"
+            # ---- 落地判据（状态 + 速度 一次读 ✓ 画面没变时走缓存 ≈ 毫秒级 ✓）----
             try:
-                warping = self.is_warping()
-            except Exception:
-                return False
-            if warping:
-                if not seen:
-                    seen = True
-                    self.say("   HUD：跃迁中 ✓ —— 等它结束就是落地 ✓")
-                return False
-            if seen:
-                self.say("   HUD：「跃迁中」消失 -> 落地了 ✓ 提前进下一步 ✓")
-                return True
-            return False
-
-        return self.watch(timeout, what=what, stop_when=landed,
-                          stop_after=8.0, stop_interval=2.0)
+                warping, speed, unit, state_text = self.hud_status()
+            except Exception as exc:
+                self.say(f"⚠️ 读 HUD 失败（{exc}）—— 稍后再看")
+                warping, speed, unit, state_text = False, None, "", ""
+            if warping or unit == "au/s":
+                if not seen_warp:
+                    seen_warp = True
+                    self.say("   HUD：跃迁中 ✓ —— 等它结束（变距离/速度归零）= 落地 ✓")
+                stopped = 0
+            elif seen_warp:
+                # 用户实测口径（2026-10-19）：状态由「跃迁中」变成 **<50km 一类距离** = 落地 ✓
+                if re.search(r"\d+(?:\.\d+)?\s*km", state_text):
+                    self.say(f"   ✅ 落地确认：状态从「跃迁中」变成「{state_text}」✓"
+                             f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                    return "done"
+                if unit == "m/s" and speed is not None and speed <= 2.0:
+                    stopped += 1
+                    if stopped >= 2:
+                        self.say(f"   ✅ 落地确认：跃迁结束 + 速度 {speed:g} m/s ✓"
+                                 f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                        return "done"
+                else:
+                    stopped = 0
+            if now >= t_log:
+                self.say(f"  （等落地还剩 {max(0.0, timeout - elapsed):.0f} 秒）")
+                t_log = now + 60
+            time.sleep(0.25)
 
     # ================= 预检 =================
 

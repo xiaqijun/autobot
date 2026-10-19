@@ -395,7 +395,9 @@ def _mod_click_row(
     time.sleep(rng.uniform(0.10, 0.34))          # 到位后、按键前的停顿
     km.modifier_down(mod)                        # 此后不再移动鼠标
     try:
-        time.sleep(rng.uniform(0.07, 0.22))
+        # 实测（2026-10-20）：HID 按下修饰键后，**系统状态要 ~50~100ms 才更新** ✗
+        # 以前只等 70~220ms ✗ -> 偶尔点击时 Ctrl 还没"生效" ✗（锁不上/变普通单击 ✗）
+        time.sleep(rng.uniform(0.16, 0.30))
         km.mouse(MouseButton.LEFT)
         time.sleep(rng.uniform(0.06, 0.14))      # 按住时长随机
         km.mouse(0)

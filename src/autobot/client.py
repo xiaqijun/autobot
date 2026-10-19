@@ -90,6 +90,10 @@ __all__ = ["BotClient"]
 _DIST_RE = re.compile(r"距离[:：]?([\d.]+)(au|km|m)")
 
 
+_IMPORTANT_WINDOWS = frozenset({"scanner", "local", "spawn"})
+"""缺了才值得让 YOLO 再补一轮的核心窗 ✓（其余缺了用档案坐标兜底 ✓ 不折腾 ✗）"""
+
+
 def parse_hud_distance(text: str) -> float | None:
     """从 HUD 状态文字里解析**距离** ✓ -> km（读不到 -> ``None``）
 
@@ -156,8 +160,6 @@ class BotClient:
         """通用差分缓存 ✓（键 -> (图, 结果, 时间)）—— 总览/无人机窗等 ✓"""
         self._profile: ScreenProfile | None = None
         """界面档案 ✓（通用格式 ✓ 一个角色一份 ✓ 懒加载 ✓）"""
-        self._cv_calibrated = False
-        """本次进程是否已经用**边框+标题**校准过一轮 ✓（每进程一次 ✓ ~3 秒 ✓）"""
 
     # ================= 连上 / 收工 =================
 
@@ -336,58 +338,58 @@ class BotClient:
         return r if r else tuple(int(v) for v in default)
 
     def windows(self, *, refresh: bool = False) -> dict:
-        """7 个窗口的矩形 ✓ —— YOLO 跑在**子进程**（结果缓存 + 落盘 ✓）
+        """窗口矩形 ✓ —— **边框+标题为主**（不靠训练 ✓）+ YOLO 补漏（快 ✓）+ 档案兜底 ✓
 
         .. important::
-           **别每次刷新** ✗ —— YOLO 子进程冷启动要 import torch，
-           一次 10~20 秒 ✗（用户："再刷一下状态识别速度很慢" ✓）。
-           窗口在一局里几乎不动 ✓，所以：**有缓存就用缓存** ✓，
+           **别每次刷新** ✗ —— 认窗一轮 ~3 秒（边框+标题 ✓）或 ~1 秒（YOLO ✓）；
+           窗口一局里几乎不动 ✓，所以：**有缓存就用缓存** ✓，
            要强制重认就 ``refresh=True``，或重启面板 ✓。
 
         .. important::
-           这次没认到的类，**用上次存的坐标兜底** ✓（``windows.json`` ✓）——
-           「友军」窗的置信度会**忽高忽低**（实测 0.08+ 掉到 0.012 ✗），
-           一掉下去整类认不到 ✗；可窗口一局里几乎不动 ✓，
-           上次的坐标基本还对 ✓（都是**只读**用法 ✓ 挪窗了重启面板重认 ✓）。
+           这次没认到的类 -> 用该角色**界面档案**里的坐标 ✓（``windows.json`` 老兜底 ✓）。
+
+        .. note::
+           用户："为什么不用我的边框算法和标题兜底" ✓ —— 现在**它才是主力** ✓：
+           不依赖训练 ✓、窗口多大/摆哪都行 ✓（~3 秒 ✓）；
+           YOLO 只在"核心窗缺了"时补漏 ✓（~1 秒 ✓）。
         """
         if self._windows is not None and not refresh:
             return self._windows
         t0 = time.monotonic()
-        wins = window_detect.detect_windows()
+        prof = self.profile
+        wins: dict = {}
+        # ---- ① 边框 + 标题文字（主 ✓ 零训练 ✓ 大小/位置随便变 ✓）----
+        try:
+            from . import winfind
+            img = self.grab()
+            boxes = [b for b, r in winfind.find_boxes(img)
+                     if r >= winfind.RATIO_MIN]
+            named = winfind.name_boxes(self.ocr, img, boxes)
+            for cls, b in named.items():
+                if cls == "hostile":
+                    prof.set_rect("regions", "hostile", tuple(int(v) for v in b))
+                    continue
+                wins[cls] = list(b)
+            if wins:
+                self.say("认窗（边框+标题 ✓ 不靠训练 ✓）："
+                         + "、".join(window_detect.CLASS_CN.get(c, c) for c in wins))
+        except Exception as exc:
+            self.say(f"   （边框+标题认窗失败：{exc} ✗ 交给 YOLO ✓）")
+        # ---- ② YOLO 补漏（~1 秒 ✓ 只在核心窗缺了时跑 ✓）----
+        if _IMPORTANT_WINDOWS - set(wins):
+            try:
+                yolo = window_detect.detect_windows()
+                for c, b in yolo.items():
+                    wins.setdefault(c, list(b))
+            except Exception as exc:
+                self.say(f"   （YOLO 补漏失败：{exc} ✗）")
         self._detected = set(wins)
         self._last_refresh = time.monotonic()
         self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
-        prof = self.profile
-        first_profile = not prof.windows
         # 现场认到的 -> 写进**界面档案** ✓（通用格式 ✓ 这个角色一份 ✓）
         for c, b in wins.items():
             prof.set_rect("windows", c, tuple(int(v) for v in b))
         prof.save()
-        # ---- 兜底：**边框 + 标题文字**找窗 ✓（不靠训练 ✓ 大小/摆法随便变 ✓）----
-        # 只在"该认到的没认到"或"这个角色第一次来"时跑 ✓（一次 ~几秒 ✓）
-        important = {"scanner", "warpwin", "local", "spawn", "friendly", "drones"}
-        if (set(window_detect.CLASSES) - set(wins)) & important or first_profile \
-                or not self._cv_calibrated:
-            self._cv_calibrated = True
-            try:
-                from . import winfind
-                img = self.grab()
-                boxes = [b for b, r in winfind.find_boxes(img)
-                         if r >= winfind.RATIO_MIN]
-                named = winfind.name_boxes(self.ocr, img, boxes)
-                got: list[str] = []
-                for cls, b in named.items():
-                    if cls == "hostile":
-                        prof.set_rect("regions", "hostile", tuple(int(v) for v in b))
-                        prof.save()
-                        continue
-                    if cls not in wins:
-                        wins[cls] = list(b)
-                        got.append(window_detect.CLASS_CN.get(cls, cls))
-                if got:
-                    self.say(f"   （{'、'.join(got)} 用**边框+标题**认出来了 ✓ 不靠训练 ✓）")
-            except Exception as exc:
-                self.say(f"   （边框+标题兜底失败：{exc} ✗）")
         # 这次没认到的：档案优先 ✓（别的客户端/上次标定的坐标 ✓）-> windows.json 老兜底 ✓
         filled: list[str] = []
         for c in window_detect.CLASSES:
@@ -498,7 +500,8 @@ class BotClient:
         """
         box = self.windows().get(cls)
         stale = box is None or cls not in self._detected
-        if stale and time.monotonic() - self._last_refresh > 20.0:
+        if (stale and cls in _IMPORTANT_WINDOWS
+                and time.monotonic() - self._last_refresh > 20.0):
             self.say(f"   （「{cn}」用的是上次坐标 ✗ —— 再现场认一次 ✓）")
             box = self.windows(refresh=True).get(cls)
             if cls not in self._detected:

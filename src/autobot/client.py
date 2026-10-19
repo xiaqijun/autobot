@@ -415,18 +415,9 @@ class BotClient:
         if not box or len(box) != 4:
             return None
         try:
-            items = self.ocr.read(self.grab(),
-                                  region=tuple(int(v) for v in box))
+            return len(self._table_rows(tuple(int(v) for v in box)))
         except Exception:
             return None
-        text = "".join(t for t, _s, _b in items).replace(" ", "")
-        if "没有发现任何东西" in text:
-            return 0
-        rows = 0
-        for t, _s, _b in items:
-            if anomalies.DIST_RE.match(t.strip().replace(" ", "")):
-                rows += 1          # 有距离样式的行 = 有东西 ✓（表头不算 ✗）
-        return rows
 
     def is_warping(self) -> bool:
         """船在不在跃迁中 ✓（和「环绕中」同一块 HUD 状态区 ✓ 找「跃迁」✓）

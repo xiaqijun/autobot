@@ -61,11 +61,14 @@ def load_model(path: str | Path | None = None):
     return YOLO(str(p))
 
 
-LOW_CONF = {"friendly": 0.05}
-"""个别类**放低门槛** ✓ —— 友军窗的样子模型还没学牢 ✗
+LOW_CONF = {"friendly": 0.05, "prod": 0.02}
+"""个别类**放低门槛** ✓ —— 这些窗的样子模型还没学牢 ✗
 
-实测：conf 0.35 时友军的置信度只有 ~0.08（认不到 ✗），放到 0.08 才出来 ✓。
-先低门槛捞着用 ✓；等样本攒够重训之后，这条可以删掉 ✓
+实测（2026-10-20）：conf 0.35 时
+    * 友军 ~0.08（放到 0.05 才出来 ✓）
+    * **生产（空窗）~0.05** ✗（空窗"没有发现任何东西"的样子没学 ✓ —— 放到 0.04 ✓
+      同时真正的刷怪/友军是 0.98 ✓，每类取**最高分** ✓ 不会被冒名顶替 ✓）
+先低门槛捞着用 ✓；等样本攒够重训之后，这些可以删掉 ✓
 """
 
 
@@ -105,6 +108,8 @@ def find_windows(model=None, img=None, *, conf: float = 0.35, imgsz: int = 960,
         if cf < LOW_CONF.get(name, conf):      # 每类各自的门槛 ✓（友军 0.05 ✓ 其余 0.35 ✓）
             continue
         xyxy = tuple(int(v) for v in b.xyxy[0].tolist())
+        if xyxy[2] - xyxy[0] < 20 or xyxy[3] - xyxy[1] < 20:
+            continue                            # 压扁的鬼框（高度 0 之类 ✗）直接丢 ✓
         if name not in best or cf > best[name][0]:
             best[name] = (cf, xyxy)
     return {k: v[1] for k, v in best.items()}

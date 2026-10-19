@@ -156,6 +156,8 @@ class BotClient:
         """通用差分缓存 ✓（键 -> (图, 结果, 时间)）—— 总览/无人机窗等 ✓"""
         self._profile: ScreenProfile | None = None
         """界面档案 ✓（通用格式 ✓ 一个角色一份 ✓ 懒加载 ✓）"""
+        self._cv_calibrated = False
+        """本次进程是否已经用**边框+标题**校准过一轮 ✓（每进程一次 ✓ ~3 秒 ✓）"""
 
     # ================= 连上 / 收工 =================
 
@@ -356,10 +358,36 @@ class BotClient:
         self._last_refresh = time.monotonic()
         self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
         prof = self.profile
+        first_profile = not prof.windows
         # 现场认到的 -> 写进**界面档案** ✓（通用格式 ✓ 这个角色一份 ✓）
         for c, b in wins.items():
             prof.set_rect("windows", c, tuple(int(v) for v in b))
         prof.save()
+        # ---- 兜底：**边框 + 标题文字**找窗 ✓（不靠训练 ✓ 大小/摆法随便变 ✓）----
+        # 只在"该认到的没认到"或"这个角色第一次来"时跑 ✓（一次 ~几秒 ✓）
+        important = {"scanner", "warpwin", "local", "spawn", "friendly", "drones"}
+        if (set(window_detect.CLASSES) - set(wins)) & important or first_profile \
+                or not self._cv_calibrated:
+            self._cv_calibrated = True
+            try:
+                from . import winfind
+                img = self.grab()
+                boxes = [b for b, r in winfind.find_boxes(img)
+                         if r >= winfind.RATIO_MIN]
+                named = winfind.name_boxes(self.ocr, img, boxes)
+                got: list[str] = []
+                for cls, b in named.items():
+                    if cls == "hostile":
+                        prof.set_rect("regions", "hostile", tuple(int(v) for v in b))
+                        prof.save()
+                        continue
+                    if cls not in wins:
+                        wins[cls] = list(b)
+                        got.append(window_detect.CLASS_CN.get(cls, cls))
+                if got:
+                    self.say(f"   （{'、'.join(got)} 用**边框+标题**认出来了 ✓ 不靠训练 ✓）")
+            except Exception as exc:
+                self.say(f"   （边框+标题兜底失败：{exc} ✗）")
         # 这次没认到的：档案优先 ✓（别的客户端/上次标定的坐标 ✓）-> windows.json 老兜底 ✓
         filled: list[str] = []
         for c in window_detect.CLASSES:

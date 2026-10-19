@@ -49,6 +49,30 @@ from .window import ensure_foreground
 __all__ = ["BotClient"]
 
 
+_DIST_RE = re.compile(r"距离[:：]?([\d.]+)(au|km|m)")
+
+
+def parse_hud_distance(text: str) -> float | None:
+    """从 HUD 状态文字里解析**距离** ✓ -> km（读不到 -> ``None``）
+
+    实测原文（2026-10-19）::
+
+        跃迁引擎启动…距离：5.39au     -> 806,332,523 km
+        跃迁引擎启动…距离：29.613km   -> 29.613
+        跃迁引擎启动…距离：82km       -> 82
+        （``m`` 结尾 = 米 ✓ -> /1000 转 km ✓）
+    """
+    m = _DIST_RE.search(text.replace(" ", "").replace(",", "").lower())
+    if not m:
+        return None
+    try:
+        v = float(m.group(1))
+    except ValueError:
+        return None
+    unit = m.group(2)
+    return v * 149_597_870.7 if unit == "au" else (v if unit == "km" else v / 1000.0)
+
+
 class BotClient:
     """一个 EVE 会话 —— 所有基础能力的总入口 ✓
 
@@ -442,7 +466,7 @@ class BotClient:
         （走 :meth:`hud_status` 的缓存 ✓ —— 画面没变时 ≈ 毫秒级 ✓）
         """
         try:
-            _w, state_text = self.hud_status()
+            _w, state_text, _d = self.hud_status()
         except Exception:
             return False
         return "环绕" in state_text
@@ -475,12 +499,22 @@ class BotClient:
         self._hostile_cache = (patch.copy(), n, now)
         return n
 
-    def hud_status(self) -> tuple[bool, str]:
-        """只读 **HUD 状态文字**（「跃迁中」/「环绕中」/「<50km」…）✓ 带缓存 ✓ 毫秒级 ✓
+    def hud_status(self) -> tuple[bool, str, float | None]:
+        """读 **HUD 状态文字 + 距离** ✓ 带缓存 ✓ 毫秒级 ✓ -> ``(warping, 文字, 距离km)``
 
-        缓存判据 = 状态区画面没变（像素比对 ✓）—— 没变直接给上次结果 ✓；
-        变了才 OCR ✓。**小字单独一块读 + 放大 1.5 倍** ✓
-        （实测：和速度挤一个大区域读时，「跃迁中」会漏读几十秒 ✗✗）。
+        实测状态原文（2026-10-19）::
+
+            正在建立跃迁航向…距离：5.39au     <- 起跳/对齐 ✓
+            跃迁引擎启动…距离：0.16au          <- 在飞 ✓
+            跃迁引擎启动…距离：29.613km        <- **快到了** ✓（<=50km = 落地 ✓）
+            跃迁引擎启动…距离：82km            <- 可能还在减速/读数噪声 ✓
+
+        .. important::
+           **别用"文字里有没有跃迁"判在飞** ✗ ——「跃迁引擎启动」落地后还可能挂着 ✗。
+           落地看**距离** ✓（用户："由跃迁中变成 <50km 就是落地" ✓）。
+
+        缓存判据 = 状态区画面没变（像素比对 ✓）—— 没变直接给上次结果 ✓。
+        **小字单独一块读 + 放大 1.5 倍** ✓（和速度挤一个大区域会漏读 ✗✗）。
         """
         x1, y1, x2, y2 = getattr(
             self.settings, "环绕中区域", (860, 720, 1080, 810))
@@ -498,7 +532,9 @@ class BotClient:
         items = self.ocr.read(crop)
         state_text = "".join(t for t, _s, _b in items)
         state_text = state_text.replace(" ", "").replace(",", "").lower()
-        result = ("跃迁" in state_text, state_text)
+        warping = "跃迁" in state_text
+        dist_km = parse_hud_distance(state_text)
+        result = (warping, state_text, dist_km)
         self._hud_cache = (patch.copy(), result, now)
         return result
 
@@ -542,7 +578,7 @@ class BotClient:
         （走 :meth:`hud_status` 的缓存 ✓ —— 循环里等它出现/消失 ≈ 毫秒级 ✓）
         """
         try:
-            warping, _t = self.hud_status()
+            warping, _t, _d = self.hud_status()
         except Exception:
             return False
         return warping
@@ -1226,19 +1262,24 @@ class BotClient:
 
     def wait_landing(self, timeout: float, *,
                      what: str = "跃迁在途 + 落地") -> str:
-        """等落地：**真判据 = 跃迁结束 + 速度归零** ✓ —— ``timeout`` 只是上限 ✓
+        """等落地：**判据 = HUD 距离 <= 50 km / 速度 <= 50 m/s** ✓ —— ``timeout`` 只是上限 ✓
 
-        用户："应该要检测是否落地" ✓ —— 不再只看「跃迁中」消失
-        （跃迁被打断也会消失 ✗ 那不是落地 ✗）：
-            ① 先看到「跃迁中」（或速度单位 AU/s）✓
-            ② 跃迁结束后，速度读数 **m/s 且 <= settings.落地速度阈值（默认 50）**，
-               **连续两次** ✓ -> 才算落地 ✓（用户："速度 <= 50 就判断为落地" ✓）
-            ③ 一直读不到 / 认不到 -> 等满 ``timeout`` 秒兜底 ✓（不卡死 ✓）
+        实测原文（2026-10-19）::
+
+            跃迁引擎启动…距离：5.39au   -> 在飞 ✓
+            跃迁引擎启动…距离：29.613km -> **<=50km = 落地 ✓**（用户口径 ✓）
+            落地后「跃迁引擎启动」还可能挂着 ✗ 所以**不看"跃迁"两个字** ✗
+
+        判据（谁先满足用谁 ✓）：
+            ① 距离 `距离：X` <= ``settings.落地距离阈值_km``（默认 50 ✓）
+            ② 速度 m/s <= ``settings.落地速度阈值``（默认 50 ✓）**连续两次**
+            ③ 都读不到 -> 等满 ``timeout``；**还在跃迁就自动加时**（硬上限 +90 秒 ✓）
         期间照旧：本地红名每 1 秒 ✓ 敌对窗每 5 秒 ✓（红 -> ``"red"`` ✓）
         """
         red_interval = float(getattr(self.settings, "红名检查间隔", 1.0))
         hostile_interval = float(getattr(self.settings, "敌对检查间隔", 5.0))
         land_speed = float(getattr(self.settings, "落地速度阈值", 50.0))
+        land_dist = float(getattr(self.settings, "落地距离阈值_km", 50.0))
         t0 = time.monotonic()
         t_red = t0
         t_hostile = t0 + 2.0
@@ -1277,56 +1318,53 @@ class BotClient:
                     total = sum(b - a + 1 for a, b, _ in rows)
                     self.alarm(f"本地出现红名！{len(rows)} 段红色（共 {total} 行扫描线）")
                     return "red"
-            # ---- 状态（缓存 ✓）+ 速度（只在非跃迁时读 ✓）----
+            # ---- 状态 + 距离（缓存 ✓）+ 速度（接近终点才读 ✓ 省 OCR ✓）----
             try:
-                warping, state_text = self.hud_status()
+                warping, state_text, dist_km = self.hud_status()
             except Exception as exc:
                 self.say(f"⚠️ 读 HUD 状态失败（{exc}）—— 稍后再看")
-                warping, state_text = False, ""
+                warping, state_text, dist_km = False, "", None
             if state_text != last_state:
                 if state_text:
                     self.say(f"   HUD 状态：'{state_text}'")
                 last_state = state_text
-            if warping:
-                if not seen_warp:
-                    seen_warp = True
-                    self.say("   HUD：跃迁中 ✓ —— 等它变成距离字 / 速度降下来 ✓")
-                stopped = 0
-            else:
+            if warping and not seen_warp:
+                seen_warp = True
+                self.say("   HUD：出现跃迁字样 ✓ —— 盯「距离 <= "
+                         f"{land_dist:g}km」/ 速度 ✓")
+            speed, unit = last_speed
+            near = dist_km is None or dist_km <= land_dist * 4
+            if (not warping) or near:
                 try:
                     speed, unit = self.hud_speed()
                 except Exception as exc:
                     self.say(f"⚠️ 读速度失败（{exc}）—— 稍后再看")
                     speed, unit = None, ""
                 last_speed = (speed, unit)
-                if unit == "au/s":
-                    if not seen_warp:
-                        seen_warp = True
-                        self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
-                    stopped = 0
-                elif seen_warp:
-                    # 用户实测口径：状态由「跃迁中」变成 **<50km 一类距离** = 落地 ✓
-                    if re.search(r"\d+(?:\.\d+)?\s*km", state_text):
-                        self.say(f"   ✅ 落地确认：状态从「跃迁中」变成「{state_text}」✓"
-                                 f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
-                        return "done"
-                    if unit == "m/s" and speed is not None and speed <= land_speed:
-                        stopped += 1
-                        if stopped >= 2:
-                            self.say(f"   ✅ 落地确认：跃迁结束 + 速度 {speed:g} m/s"
-                                     f"（<= {land_speed:g} ✓ 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
-                            return "done"
-                    else:
-                        stopped = 0
+                if unit == "au/s" and not seen_warp:
+                    seen_warp = True
+                    self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
+            # 判据 ①：距离 <= 落地距离阈值 ✓（用户：由跃迁中变成 <50km = 落地 ✓）
+            if seen_warp and dist_km is not None and dist_km <= land_dist:
+                shown = f"{dist_km:.3g} km"
+                self.say(f"   ✅ 落地确认：距离 {shown} <= {land_dist:g} km ✓"
+                         f"（比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                return "done"
+            # 判据 ②：速度 m/s <= 阈值 连续两次 ✓
+            if seen_warp and unit == "m/s" and speed is not None and speed <= land_speed:
+                stopped += 1
+                if stopped >= 2:
+                    self.say(f"   ✅ 落地确认：速度 {speed:g} m/s"
+                             f"（<= {land_speed:g} ✓ 比上限早 {timeout - elapsed:.0f} 秒 ✓）")
+                    return "done"
+            else:
+                stopped = 0
             # ---- 超时：还在跃迁就加时 ✓（别在跃迁没完时就去放无人机 ✗）----
             if elapsed >= timeout:
                 still_warping = warping or last_speed[1] == "au/s"
-                if seen_warp and still_warping:
-                    if timeout < cap:
-                        timeout += 15.0
-                        self.say(f"   跃迁还没完 —— 上限加 15 秒 ✓（到 {timeout:g} 秒）")
-                    else:
-                        self.say(f"   ⚠️ 到硬上限 {cap:g} 秒还在跃迁 —— 只能继续等 ✗")
+                if seen_warp and still_warping and timeout < cap:
+                    timeout += 15.0
+                    self.say(f"   跃迁还没完 —— 上限加 15 秒 ✓（到 {timeout:g} 秒）")
                 else:
                     self.say(f"   等满 {timeout:g} 秒 —— 按落地处理（兜底 ✓"
                              f" 最后状态：'{last_state}' 速度：{last_speed[0]} {last_speed[1]}）")

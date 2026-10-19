@@ -160,8 +160,10 @@ class RatFlow(Flow):
 
         # ---- ⑤ 锁定第一只 -> 派机攻击（F ✓，Ctrl 只按一下 ✓）----
         #（放出来的无人机会打**已锁定**的那只 ✓；不锁它们就发呆 ✗）
+        # fresh=True：总览会按距离重排 ✓ 缓存的**行框**可能点到另一只 ✗
+        rows0: list = []
         try:
-            rows0 = bot.spawn_rows()
+            rows0 = bot.spawn_rows(fresh=True)
             if rows0:
                 bot.say(f"先锁定：{rows0[0]['距离']} {rows0[0]['文本'][:20]} ✓")
                 bot.lock_and_attack(rows0[0])
@@ -191,8 +193,8 @@ class RatFlow(Flow):
             bot.ensure_modules(_defense_keys(bot), what="防御装备（掉了重开）")
 
         empty_since = 0.0
-        last_engage = 0.0
-        last_count = 0
+        last_engage = time.monotonic()      # ⑤ 刚锁过 ✓ -> 30 秒补锁从此刻算 ✓
+        last_count = len(rows0)             # 别把第一帧当"新一波"再锁一遍 ✗
 
         last_drone_state = None
 
@@ -245,7 +247,12 @@ class RatFlow(Flow):
                 return                      # 别刷屏 ✓
             reason = "新一波" if new_wave else ("无人机空闲" if idle else "补锁")
             bot.say(f"   锁定第一只怪 + 派机攻击（{reason} ✓）")
-            bot.lock_and_attack(rows[0])
+            # 点击前**现场重读** ✓（总览按距离重排 ✗ 缓存的 row 框会点错 ✗）
+            try:
+                fresh_rows = bot.spawn_rows(fresh=True)
+            except Exception:
+                fresh_rows = []
+            bot.lock_and_attack((fresh_rows or rows)[0])
             last_engage = time.monotonic()
 
         def all_done() -> bool:

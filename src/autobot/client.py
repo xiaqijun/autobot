@@ -137,6 +137,10 @@ class BotClient:
         self._matcher: Matcher | None = None
         self._ocr: ocr_mod.OcrClient | None = None
         self._windows: dict | None = None
+        self._detected: set = set()
+        """本次**现场认到**的类 ✓（用上次坐标兜底的类不在里面 ✗ -> 说明可能挪窗了 ✓）"""
+        self._last_refresh = 0.0
+        """上次现场认窗的时间 ✓（`_win_box` 兜底时按 20 秒节流重认 ✓）"""
         self._grabber = None
         """常驻抓帧会话 ✓（:meth:`grab` 零等待取最新帧 —— 老做法每次重建 ✗ 一帧要 0.3~0.8 秒 ✗）"""
         self._hud_cache = None
@@ -315,6 +319,8 @@ class BotClient:
             return self._windows
         t0 = time.monotonic()
         wins = window_detect.detect_windows()
+        self._detected = set(wins)
+        self._last_refresh = time.monotonic()
         self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
         p = self.profile_dir / "yolo" / "windows.json"
         try:
@@ -407,10 +413,19 @@ class BotClient:
         return tint.enemy_rows(t, y1)
 
     def _win_box(self, cls: str, cn: str) -> tuple:
-        """认一扇窗的框（认不到刷新一次再试 ✓）"""
+        """认一扇窗的框 —— 用上次坐标的类会**再现场认一次** ✓（20 秒节流 ✓）
+
+        2026-10-20 实弹踩过：生产窗被挪到别处 ✗、YOLO 当场没认到 ✗ ->
+        用旧坐标读+点 = 点到**空太空** ✗（右键菜单全是"小行星带/星门/地点" ✗）。
+        所以：只要这一类不是**本次现场认到**的 ✓ 就重认一次 ✓。
+        """
         box = self.windows().get(cls)
-        if box is None:
+        stale = box is None or cls not in self._detected
+        if stale and time.monotonic() - self._last_refresh > 20.0:
+            self.say(f"   （「{cn}」用的是上次坐标 ✗ —— 再现场认一次 ✓）")
             box = self.windows(refresh=True).get(cls)
+            if cls not in self._detected:
+                self.say(f"   （「{cn}」还是没认到 —— 继续用上次坐标 ✓ 可能点歪 ✗）")
         if box is None:
             raise RuntimeError(f"画面里没认到「{cn}」窗（它关着？被压住了？）")
         return box
@@ -462,23 +477,27 @@ class BotClient:
             out.append({"距离": dist, "文本": " ".join(rest), "y": bb[1], "框": bb})
         return out
 
-    def spawn_rows(self) -> list:
+    def spawn_rows(self, *, fresh: bool = False) -> list:
         """读「刷怪」窗里的怪 ✓ -> 行列表 ✓（``[]`` = 没怪了 ✓）
 
-        **名字/类型区没变 -> 直接复用上次结果 ✓**（0ms ✓）——
-        左边"距离"列一直在变 ✗，故意不参与比对 ✓（它变了不用重读 ✓）
-        怪死/新一波 -> 名字区变 -> 自动重读 ✓
+        :param fresh: ``True`` = **跳过缓存**现场读 ✓ —— **要点击/锁定时必须用** ✗
+            （总览按距离排序 ✓ 怪一移动顺序就变 ✗，缓存的**行框**会点到另一只 ✗✗）
+        平时统计/判定走缓存 ✓（名字区没变 0ms ✓；左边"距离"列一直在变 ✗ 不参与比对 ✓）
         """
         box = self._win_box("spawn", "刷怪")
+        if fresh:
+            return self._table_rows(box)
         img = self.grab()
         x1, y1, x2, y2 = box
         patch = img[y1:y2, x1 + 100:x2]
         return self._patch_cached("spawn", patch,
                                   lambda: self._table_rows(box), max_age=5.0)
 
-    def prod_rows(self) -> list:
-        """读「生产」窗里的残骸 ✓（同样带差分缓存 ✓）"""
+    def prod_rows(self, *, fresh: bool = False) -> list:
+        """读「生产」窗里的残骸 ✓（同样带差分缓存；点击前用 ``fresh=True`` ✓）"""
         box = self._win_box("prod", "生产")
+        if fresh:
+            return self._table_rows(box)
         img = self.grab()
         x1, y1, x2, y2 = box
         patch = img[y1:y2, x1 + 100:x2]
@@ -766,43 +785,43 @@ class BotClient:
         return warping
 
     def orbit_first(self) -> bool:
-        """环绕：**有残骸绕残骸** ✗，没有就绕**第一只怪** ✓（环绕距离用游戏默认 ✓）
+        """环绕：**有残骸绕残骸** ✓ 没有/没点到就绕**第一只怪** ✓（距离用游戏默认 ✓）
 
-        读「生产」窗（残骸 ✓）-> 有就绕它；否则「刷怪」窗（怪 ✓）-> 绕第一只 ✓。
-        两边都空 -> 说一声 + 返回 False ✓（还没落地/打完了 ✓ 都正常 ✓）
+        .. important::
+           2026-10-20 实弹踩过：残骸窗被挪了位置 ✗ -> 行框还是旧坐标 ✗ ->
+           右键点到**空太空**（菜单里全是"小行星带/星门/地点" ✗）-> 没绕上 ✗。
+           所以：**候选逐条试** ✓ —— 残骸没点到就换怪 ✓（不再一次失败就放弃 ✗）。
         """
-        from .actions import right_click_row
-
         if self.is_orbiting():
             self.say("检查：**已经在环绕了** ✓ —— 不重复下令 ✓"
                      "（用户：在环绕就不需要其他操作 ✓）")
             return True
-        target = ""
-        row_rect = None
-        try:
-            for cls, cn in (("prod", "残骸"), ("spawn", "怪")):
+        for cls, cn in (("prod", "残骸"), ("spawn", "怪")):
+            try:
                 rows = self._table_rows(self._win_box(cls, cn))
-                if rows:
-                    r0 = rows[0]
-                    b = r0["框"]
-                    row_rect = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
-                                       bottom=(b[1] + b[3]) // 2 + 6,
-                                       x1=b[0], x2=b[2])
-                    target = f"{cn} {r0['距离']} {r0['文本'][:20]}"
-                    break
-        except Exception as exc:
-            self.say(f"环绕：读窗口失败（{exc}）✗")
-            return False
-        if row_rect is None:
-            self.say("环绕：残骸和怪都没有 —— 没东西可绕 ✓（还没落地？）")
-            return False
-        with self.focus():
-            human_pause(self.rng, (0.2, 0.4))
-            cx = (row_rect.x1 + row_rect.x2) // 2
-            cy = (row_rect.top + row_rect.bottom) // 2
-            self.say(f"环绕目标：{target} ✓")
-            self._right_click_at(cx, cy)
-            return self.click_menu_text(x=cx, y=cy, pick="orbit")
+            except Exception as exc:
+                self.say(f"环绕：读「{cn}」失败（{exc}）—— 换下一个 ✓")
+                continue
+            if not rows:
+                self.say(f"环绕：「{cn}」窗是空的 ✓ —— 换下一个 ✓")
+                continue
+            r0 = rows[0]
+            b = r0["框"]
+            row = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
+                          bottom=(b[1] + b[3]) // 2 + 6,
+                          x1=b[0], x2=b[2])
+            cx = (row.x1 + row.x2) // 2
+            cy = (row.top + row.bottom) // 2
+            self.say(f"环绕目标：{cn} {r0['距离']} {r0['文本'][:20]} ✓")
+            with self.focus():
+                human_pause(self.rng, (0.2, 0.4))
+                self._right_click_at(cx, cy)
+                if self.click_menu_text(x=cx, y=cy, pick="orbit"):
+                    return True
+            self.say(f"   {cn}那条没点到 ✗ —— 换下一个目标 ✓")
+            self.close_menu_safe()
+        self.say("环绕：残骸和怪都没点到 ✗（窗挪了？还没落地？）")
+        return False
 
     def lock_and_attack(self, row_rec: dict) -> bool:
         """锁定那一行 -> 等锁好 -> 按无人机攻击键 ✓（**Ctrl 只按一下** ✓）
@@ -828,35 +847,37 @@ class BotClient:
                 self.press([hotkey], what="锁定目标")
             else:
                 ctrl_click_row(self.client, self.km(), row, rng=self.rng)
-        # 锁上要时间 ✓ —— 等 2 秒 ✓
-        time.sleep(2.0)
-        key = str(getattr(self.settings, "无人机攻击", "f") or "")
-        if key:
-            self.press([key], what="无人机攻击")
-        # **锁定成功检测** ✓（用户："应该看右上角锁定图标" ✓）——
-        # 右上角图标显示**目标名 + 距离** ✓ —— 名字对上 = 锁上了 ✓
+        # ---- 锁定确认（**按 F 之前** ✓ 用户："看右上角锁定图标" ✓）----
         keys = name_keys(str(row_rec.get("文本") or ""))
         icon_text = ""
-        for wait in (1.5, 2.2):
-            time.sleep(wait)
+        locked = False
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            time.sleep(0.8)
             try:
                 icon_text = self.locked_target_text()
             except Exception:
                 icon_text = ""
             if keys and any(k in icon_text for k in keys):
+                locked = True
                 self.say(f"   ✅ 锁定成功：右上角图标 = 目标 ✓（{icon_text[:28]}）")
-                return True
-            # 图标没显示目标时，退一步看无人机（战斗中 = 也锁上了 ✓）
-            try:
-                st = self.drones_status()
-            except Exception:
-                st = None
-            if st is not None and st.get("attacking"):
-                self.say("   ✅ 锁定成功：无人机**战斗中** ✓")
-                return True
-        self.say(f"   ⚠️ 右上角图标没显示目标（现在：'{icon_text[:24]}'）"
-                 f" —— 锁还没好？下一轮补 ✓")
-        return False
+                break
+        if not locked:
+            self.say(f"   ⚠️ 右上角图标还没变成目标（现在：'{icon_text[:24]}'）"
+                     f" —— 先按 F 试试 ✓ 下一轮补锁 ✓")
+        key = str(getattr(self.settings, "无人机攻击", "f") or "")
+        if key:
+            self.press([key], what="无人机攻击")
+        # F 后再看无人机 ✓（战斗中 = 真打起来了 ✓）
+        try:
+            time.sleep(1.5)
+            st = self.drones_status()
+        except Exception:
+            st = None
+        if st is not None and st.get("attacking"):
+            self.say("   ✅ 攻击确认：无人机战斗中 ✓")
+            return True
+        return locked
 
     def friendly_window_box(self) -> tuple:
         """「友军」窗的整框（画面坐标 ✓）—— 认不到会刷新一次再试 ✓"""

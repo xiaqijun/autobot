@@ -1719,8 +1719,14 @@ class BotClient:
                    if c not in wins]
         self.say(f"窗口 {len(got)}/{len(window_detect.CLASSES)}：" + "、".join(got))
         if missing:
-            if set(missing) <= {"生产（残骸）"}:
-                self.say("   （没认到「生产」—— 那扇窗关着很正常 ✓ 要看残骸时再开 ✓）")
+            optional = {"生产（残骸）", "安全点"}
+            if set(missing) <= optional:
+                why = []
+                if "生产（残骸）" in missing:
+                    why.append("「生产」关着很正常 ✓ 要看残骸时再开 ✓")
+                if "安全点" in missing:
+                    why.append("「安全点」关着也正常 ✓ 跑路有友军/跃迁窗兜底 ✓")
+                self.say("   （没认到 " + "；".join(why) + "）")
             else:
                 pages = {"刷怪(总览)", "友军(总览)"}
                 if set(missing) <= pages and (pages & set(got)):

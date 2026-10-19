@@ -59,7 +59,7 @@ def _drone_attacking(in_space: int, text: str, red: float, thresh: float) -> boo
         return False
     if "空闲" in text:
         return False
-    if "攻击" in text:
+    if "攻击" in text or "战斗中" in text:
         return True
     return red >= thresh
 
@@ -791,7 +791,24 @@ class BotClient:
         key = str(getattr(self.settings, "无人机攻击", "f") or "")
         if key:
             self.press([key], what="无人机攻击")
-        return True
+        # **锁定成功检测** ✓（用户："锁定成功检测也加上"）——
+        # 判据 = 无人机窗里出现「战斗中」✓（真打起来了 = 锁上 + 派机都成了 ✓）
+        # 锁有进度条 ✓ 这里只看一眼（~2 秒）✓；没成也不死等 ✓ 交给补锁循环 ✓
+        try:
+            time.sleep(1.5)
+            st = self.drones_status()
+        except Exception:
+            st = None
+        if st is None:
+            return True
+        if st.get("attacking"):
+            self.say("   ✅ 锁定成功：无人机**战斗中** ✓")
+            return True
+        if int(st.get("in_space") or 0) == 0:
+            self.say("   （无人机还在舱里 —— 锁定成功待下轮确认 ✓）")
+            return True
+        self.say("   ⚠️ 还没「战斗中」（锁可能还没好 ✓）—— 交给补锁循环 ✓")
+        return False
 
     def friendly_window_box(self) -> tuple:
         """「友军」窗的整框（画面坐标 ✓）—— 认不到会刷新一次再试 ✓"""

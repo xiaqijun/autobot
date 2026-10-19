@@ -226,6 +226,9 @@ class RatFlow(Flow):
             if st is not None:
                 key = (st.get("in_space"), st.get("attacking"))
                 if key != last_drone_state:
+                    if (st.get("attacking") and last_drone_state is not None
+                            and not last_drone_state[1]):
+                        bot.say("   ✅ 锁定成功：无人机打起来了（战斗中 ✓）")
                     last_drone_state = key
                     snippet = str(st.get("text", ""))[-36:]
                     bot.say(f"   无人机：太空 {st.get('in_space')} 架 / "

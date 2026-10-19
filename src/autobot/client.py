@@ -82,6 +82,58 @@ def name_keys(text: str) -> list[str]:
     return keys
 
 
+def parse_speed_items(items) -> tuple[float | None, str]:
+    """从速度区的 OCR 块里解析 ``(数值, 单位)`` ✓ —— **按几何位置**，不拼字符串 ✗
+
+    实测（2026-10-20）::
+
+        201 m/s   -> OCR 切成 "201" + "1m/s" ✗（单位块里还多一个 1 ✗）
+        直接拼 = "2011m/s" ✗ -> 速度读成 2011 ✗✗（用户："跃迁速度识别还是不对" ✓）
+
+    规则：取**贴着单位块左边**的纯数字块 ✓；没有纯数字块才从单位块自身抠数字 ✓。
+    """
+    unit_item = None
+    for t, _s, b in items:
+        tl = t.replace(" ", "").lower()
+        if "au/s" in tl or "m/s" in tl:
+            unit_item = (t, b)
+            break
+    if unit_item is not None:
+        ut, ub = unit_item
+        ul = ut.replace(" ", "").lower()
+        unit = "au/s" if "au/s" in ul else "m/s"
+        nums = []
+        for t, _s, b in items:
+            tt = t.replace(" ", "")
+            if re.fullmatch(r"\d+(?:\.\d+)?", tt):
+                nums.append((tt, b))
+        pick = None
+        for tt, b in nums:
+            gap = abs(int(b[2]) - int(ub[0]))           # 数字块右沿 -> 单位块左沿 ✓
+            if gap <= 14 and (pick is None or gap < pick[0]):
+                pick = (gap, tt)
+        if pick is not None:
+            try:
+                return float(pick[1]), unit
+            except ValueError:
+                return None, unit
+        m = re.search(r"(\d+(?:\.\d+)?)\s*(au/s|m/s)", ul)
+        if m:
+            try:
+                return float(m.group(1)), m.group(2)
+            except ValueError:
+                return None, unit
+    text = "".join(t for t, _s, _b in items)
+    text = text.replace(" ", "").replace(",", "").lower()
+    m = re.search(r"(\d+(?:\.\d+)?)(au/s|m/s)", text)
+    if m:
+        try:
+            return float(m.group(1)), m.group(2)
+        except ValueError:
+            pass
+    return None, ""
+
+
 __all__ = ["BotClient"]
 
 
@@ -233,6 +285,22 @@ class BotClient:
         if self.device is None:
             self.device = JDKeyDevice()
         return self.device
+
+    def release_all(self) -> None:
+        """**全松**（键盘修饰键 + 鼠标键 ✓）—— 连发两遍 ✓（丢一个包也不卡 ✗）
+
+        用户："跃迁过程中还按着 ctrl 键" ✗ —— HID 偶发丢一个"松开"包就会卡住 ✗
+        （尤其上一条命令/面板被杀时 ✗）。所以关键动作（跃迁/跑路/锁定）前后
+        无脑补一发 ✓：松错没有任何代价 ✓，卡住代价很大 ✗。
+        """
+        try:
+            from .jdkey import Mode
+            for _ in range(2):
+                self.km().keyboard(Mode.MANUAL, 0, [])
+                self.km().mouse(0)
+                time.sleep(0.03)
+        except Exception:
+            pass
 
     @property
     def matcher(self) -> Matcher:
@@ -781,13 +849,7 @@ class BotClient:
                     self._speed_units[unit_key] = tpl.copy()
         text = "".join(t for t, _s, _b in items)
         text = text.replace(" ", "").replace(",", "").lower()
-        m = re.search(r"([\d.]+)(au/s|m/s)", text)
-        result: tuple[float | None, str] = (None, "")
-        if m:
-            try:
-                result = (float(m.group(1)), m.group(2))
-            except ValueError:
-                result = (None, "")
+        result = parse_speed_items(items)
         self._speed_cache = (patch.copy(), result, now)
         return result
 
@@ -927,6 +989,7 @@ class BotClient:
                 self.press([hotkey], what="锁定目标")
             else:
                 ctrl_click_row(self.client, self.km(), row, rng=self.rng)
+        self.release_all()                  # Ctrl 松干净 ✓（HID 丢包也不卡 ✗）
         # ---- 锁定确认（**按 F 之前** ✓ 用户："看右上角锁定图标" ✓）----
         keys = name_keys(str(row_rec.get("文本") or ""))
         icon_text = ""
@@ -1348,6 +1411,7 @@ class BotClient:
            跑路/安全点要的是「跃迁至 0 m 内」✗（走 ``pick="warp_0m"`` ✓）
         """
         row = rec_or_row if isinstance(rec_or_row, ScanRow) else self.row_box(rec_or_row)
+        self.release_all()                  # 跃迁前先全松 ✓（防 Ctrl 卡着 ✗）
         with self.focus():
             time.sleep(0.35)
             cx = (row.x1 + row.x2) // 2
@@ -1414,6 +1478,7 @@ class BotClient:
         每一级都是：右键那一行 -> **读文字点「跃迁至 0m」** ✓ -> **状态确认**（跃迁字样 / AU/s ✓）
         """
         self.recall_drones()
+        self.release_all()                  # 跑路前先全松 ✓（防修饰键卡着 ✗）
         if no_escape:
             self.alarm("不跑路（no_escape）—— 自己判断 ✗")
             return False
@@ -1682,6 +1747,7 @@ class BotClient:
         warned_tunnel = False
         stopped = 0
         au_seen = False
+        last_unit_logged = ""
         last_state = None
         last_speed: tuple[float | None, str] = (None, "")
         cap = timeout + 90.0                 # 真在跃迁时允许加时到这个硬上限 ✓
@@ -1750,6 +1816,9 @@ class BotClient:
                     self.say(f"⚠️ 读速度失败（{exc}）—— 稍后再看")
                     speed, unit = None, ""
                 last_speed = (speed, unit)
+                if unit and unit != last_unit_logged:
+                    last_unit_logged = unit
+                    self.say(f"   HUD 速度：{speed if speed is not None else '?'} {unit} ✓")
                 if unit == "au/s":
                     au_seen = True
                     seen_moving = True

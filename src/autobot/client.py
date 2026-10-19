@@ -10,16 +10,14 @@
 
 分工
 ----
-    autobot.client      **会话与能力**：窗口、画面、OCR、YOLO、键鼠、监视、报警 ✓
+    autobot.client      **会话与能力**：窗口、画面、OCR、键鼠、监视、报警 ✓
     autobot.flows.*     **流程**：怎么按顺序用这些能力（刷怪 / 以后别的 ✓）
 
 三条硬约束都封在客户端里（流程代码不用管 ✓）
 --------------------------------------------
 1 **HID 只有一台** —— 所有输入都从这里发 ✓（一个进程调度全部 ✓）
-2 **torch/onnxruntime 和抓帧同进程会打架**（访问违例 ✗）——
-   YOLO 走子进程（:func:`autobot.window_detect.detect_windows` ✓）、
-   OCR 走常驻子进程（:class:`autobot.ocr.OcrClient` ✓）；
-   客户端只碰 cv2/numpy，可以一直抓帧 ✓
+2 **OCR 走常驻子进程**（:class:`autobot.ocr.OcrClient` ✓），抓帧留在本进程 ✓。
+   （认窗 = **边框+标题**（:mod:`autobot.winfind` ✓）—— 不再需要 torch/YOLO ✓）
 3 **抓屏能穿透遮挡、鼠标不能** ✗ ——
    观察（:meth:`BotClient.grab` / 各种 read_*）**不抢焦点** ✓；
    动手（:meth:`BotClient.press` 等）自动 ``focus()``（置顶 + 激活）包住 ✓
@@ -36,7 +34,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, window_detect
+from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, winfind
 from .actions import grab_frame
 from .human import human_pause
 from .jdkey import JDKeyDevice
@@ -87,11 +85,15 @@ def name_keys(text: str) -> list[str]:
 __all__ = ["BotClient"]
 
 
+REPO_DIR = Path(__file__).resolve().parents[2]
+"""仓库根 ✓（``ui_profiles/`` 就在它下面 ✓）"""
+
+
 _DIST_RE = re.compile(r"距离[:：]?([\d.]+)(au|km|m)")
 
 
 _IMPORTANT_WINDOWS = frozenset({"scanner", "local", "spawn"})
-"""缺了才值得让 YOLO 再补一轮的核心窗 ✓（其余缺了用档案坐标兜底 ✓ 不折腾 ✗）"""
+"""缺了才值得再认一轮的核心窗 ✓（其余缺了用档案坐标兜底 ✓ 不折腾 ✗）"""
 
 
 def parse_hud_distance(text: str) -> float | None:
@@ -338,10 +340,10 @@ class BotClient:
         return r if r else tuple(int(v) for v in default)
 
     def windows(self, *, refresh: bool = False) -> dict:
-        """窗口矩形 ✓ —— **边框+标题为主**（不靠训练 ✓）+ YOLO 补漏（快 ✓）+ 档案兜底 ✓
+        """窗口矩形 ✓ —— **边框+标题**（不靠训练 ✓ 多大/摆哪都行 ✓）+ 档案兜底 ✓
 
         .. important::
-           **别每次刷新** ✗ —— 认窗一轮 ~3 秒（边框+标题 ✓）或 ~1 秒（YOLO ✓）；
+           **别每次刷新** ✗ —— 认窗一轮 ~3 秒（边框 0.2 秒 + 标题一次 OCR 2~3 秒 ✓）；
            窗口一局里几乎不动 ✓，所以：**有缓存就用缓存** ✓，
            要强制重认就 ``refresh=True``，或重启面板 ✓。
 
@@ -349,9 +351,8 @@ class BotClient:
            这次没认到的类 -> 用该角色**界面档案**里的坐标 ✓（``windows.json`` 老兜底 ✓）。
 
         .. note::
-           用户："为什么不用我的边框算法和标题兜底" ✓ —— 现在**它才是主力** ✓：
-           不依赖训练 ✓、窗口多大/摆哪都行 ✓（~3 秒 ✓）；
-           YOLO 只在"核心窗缺了"时补漏 ✓（~1 秒 ✓）。
+           用户："放弃 YOLO" ✓ —— 运行时**完全不依赖模型** ✓；
+           训练脚本（``scripts/yolo/*``）还留着 ✓ 想训随时能训 ✓（不训也能跑 ✓）。
         """
         if self._windows is not None and not refresh:
             return self._windows
@@ -372,17 +373,9 @@ class BotClient:
                 wins[cls] = list(b)
             if wins:
                 self.say("认窗（边框+标题 ✓ 不靠训练 ✓）："
-                         + "、".join(window_detect.CLASS_CN.get(c, c) for c in wins))
+                         + "、".join(winfind.CLASS_CN.get(c, c) for c in wins))
         except Exception as exc:
-            self.say(f"   （边框+标题认窗失败：{exc} ✗ 交给 YOLO ✓）")
-        # ---- ② YOLO 补漏（~1 秒 ✓ 只在核心窗缺了时跑 ✓）----
-        if _IMPORTANT_WINDOWS - set(wins):
-            try:
-                yolo = window_detect.detect_windows()
-                for c, b in yolo.items():
-                    wins.setdefault(c, list(b))
-            except Exception as exc:
-                self.say(f"   （YOLO 补漏失败：{exc} ✗）")
+            self.say(f"   （边框+标题认窗失败：{exc} ✗ —— 用档案坐标兜底 ✓）")
         self._detected = set(wins)
         self._last_refresh = time.monotonic()
         self.say(f"窗口现场检测完成（{time.monotonic() - t0:.1f} 秒 ✓）")
@@ -392,21 +385,21 @@ class BotClient:
         prof.save()
         # 这次没认到的：档案优先 ✓（别的客户端/上次标定的坐标 ✓）-> windows.json 老兜底 ✓
         filled: list[str] = []
-        for c in window_detect.CLASSES:
+        for c in winfind.CLASSES:
             if c in wins:
                 continue
             box = prof.rect("windows", c)
             if box is not None:
                 wins[c] = list(box)
-                filled.append(window_detect.CLASS_CN.get(c, c))
+                filled.append(winfind.CLASS_CN.get(c, c))
         p = self.profile_dir / "yolo" / "windows.json"
         try:
             old = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             old = {}
-        legacy = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+        legacy = [winfind.CLASS_CN.get(c, c) for c in winfind.CLASSES
                   if c not in wins and c in old]
-        for c in window_detect.CLASSES:
+        for c in winfind.CLASSES:
             if c not in wins and c in old:
                 wins[c] = old[c]
         if filled:
@@ -436,7 +429,7 @@ class BotClient:
     def read_anomalies(self) -> list:
         """OCR 读扫描器 -> 条目列表 ✓（含 ``keep`` 标记和「名字框」✓）
 
-        **一帧只抓一次** ✗ —— 抓一张图，YOLO 的框和这张图一起交给 OCR ✓
+        **一帧只抓一次** ✗ —— 抓一张图，窗口框和这张图一起交给 OCR ✓
         """
         box = self.scanner_box()
         img = self.grab()
@@ -466,7 +459,7 @@ class BotClient:
     def enemies_in_local(self) -> list:
         """本地名单里的红名 -> ``[(y1, y2, 红像素数), ...]``（``[]`` = 没有 ✓）
 
-        区域取 **YOLO 认到的「本地」窗** ✓ —— 窗口挪到哪就读哪 ✓
+        区域取 **认到的「本地」窗** ✓ —— 窗口挪到哪就读哪 ✓
         （老坐标是"一扇总览翻页"时代量的 ✗ —— 和友军窗那颗钉子同款 ✓）。
         认不到本地窗才退回 ``settings.本地区域`` ✗（老布局兜底 ✓）。
 
@@ -494,7 +487,7 @@ class BotClient:
     def _win_box(self, cls: str, cn: str) -> tuple:
         """认一扇窗的框 —— 用上次坐标的类会**再现场认一次** ✓（20 秒节流 ✓）
 
-        2026-10-20 实弹踩过：生产窗被挪到别处 ✗、YOLO 当场没认到 ✗ ->
+        2026-10-20 实弹踩过：生产窗被挪到别处 ✗、认窗没认到 ✗ ->
         用旧坐标读+点 = 点到**空太空** ✗（右键菜单全是"小行星带/星门/地点" ✗）。
         所以：只要这一类不是**本次现场认到**的 ✓ 就重认一次 ✓。
         """
@@ -1796,11 +1789,11 @@ class BotClient:
         wins = self.windows()          # 有缓存就用缓存 ✓（不再每次现场认 ✗）
         if not first:
             self.say("（窗口位置沿用上次 ✓ 快 ✓ —— 要重新认就重启面板 ✓）")
-        got = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+        got = [winfind.CLASS_CN.get(c, c) for c in winfind.CLASSES
                if c in wins]
-        missing = [window_detect.CLASS_CN.get(c, c) for c in window_detect.CLASSES
+        missing = [winfind.CLASS_CN.get(c, c) for c in winfind.CLASSES
                    if c not in wins]
-        self.say(f"窗口 {len(got)}/{len(window_detect.CLASSES)}：" + "、".join(got))
+        self.say(f"窗口 {len(got)}/{len(winfind.CLASSES)}：" + "、".join(got))
         if missing:
             optional = {"生产（残骸）", "安全点"}
             if set(missing) <= optional:
@@ -1878,4 +1871,4 @@ class BotClient:
 
 def _default_profile_dir() -> Path:
     """``ui_profiles/``（仓库根下 ✓）"""
-    return window_detect.REPO_DIR / "ui_profiles"
+    return REPO_DIR / "ui_profiles"

@@ -13,7 +13,7 @@
 
 规矩（和命令行客户端完全一致 ✓）
 --------------------------------
-* 不 import torch/onnxruntime ✓（YOLO/OCR 都在子进程里 —— autobot.client 管着 ✓）
+* 不 import torch/onnxruntime ✓（认窗=边框+标题 ✓；OCR 在子进程里 —— autobot.client 管着 ✓）
 * 抓帧只读屏、**不抢焦点** ✓；按键/点击才自动置顶 ✓
 * **同一时间只跑一个任务** ✓（HID 只有一台 —— 两个任务同时动会互相插队 ✗）
 * 面板默认**置顶**，但动手时游戏会临时压上来（置顶后自动还原 ✓）
@@ -43,7 +43,7 @@ import settings  # noqa: E402
 
 from autobot.client import BotClient  # noqa: E402
 from autobot.flows import FLOWS  # noqa: E402
-from autobot.window_detect import CLASS_CN, CLASSES  # noqa: E402
+from autobot.winfind import CLASS_CN, CLASSES  # noqa: E402
 
 TITLE = "EVE 机器人客户端"
 FONT = ("Microsoft YaHei UI", 9)

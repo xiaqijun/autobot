@@ -22,7 +22,15 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["find_boxes", "name_boxes", "ANCHORS", "interior_ratio"]
+__all__ = ["find_boxes", "name_boxes", "ANCHORS", "interior_ratio", "CLASSES", "CLASS_CN"]
+
+CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
+           "prod"]
+"""窗口类（顺序沿用旧模型 ✓ 档案/日志里好对照 ✓）"""
+
+CLASS_CN = {"scanner": "扫描器", "warpwin": "跃迁窗口", "local": "本地(Local)",
+            "spawn": "刷怪(总览)", "friendly": "友军(总览)", "safespot": "安全点",
+            "drones": "无人机", "prod": "生产（残骸）"}
 
 BORDER = (36, 35, 34)
 """窗口边框色 ✓（实测 2026-10-16 / 用户客户端 ✓ 均匀不透明 ✓）"""

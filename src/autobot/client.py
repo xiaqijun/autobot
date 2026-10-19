@@ -40,7 +40,7 @@ from . import anomalies, hotkey, hud, ocr as ocr_mod, tint, window_detect
 from .actions import grab_frame
 from .human import human_pause
 from .jdkey import JDKeyDevice
-from .roster import click_row
+from .roster import click_row, ctrl_click_row
 from .scanner import ScanRow
 from .vision import Matcher
 from .window import find_eve_clients, input_focus, is_clickable, restore_window
@@ -124,6 +124,8 @@ class BotClient:
         """HUD 状态区上一次（图, 结果, 时间）—— 画面没变就不重跑 OCR ✓（1~3 秒 -> <1ms ✓）"""
         self._speed_cache = None
         """HUD 速度区上一次（图, 结果, 时间）—— 同理 ✓"""
+        self._speed_units: dict = {}
+        """速度单位模板（"m/s"/"au/s"）—— 纯像素比对 ✓ 毫秒级判"跃迁结束" ✓"""
         self._hostile_cache = None
         """敌对窗上一次（图, 行数, 时间）—— 同理：窗里没变就不重跑 OCR ✓"""
         self._patch_cache: dict = {}
@@ -643,7 +645,7 @@ class BotClient:
         返回 ``(数值, 单位)``；读不到 -> ``(None, "")`` ✓
         """
         x1, y1, x2, y2 = getattr(
-            self.settings, "速度区域", (850, 940, 1100, 1000))
+            self.settings, "速度区域", (915, 965, 1010, 1002))
         img = self.grab()
         patch = img[y1:y2, x1:x2]
         now = time.monotonic()
@@ -656,6 +658,15 @@ class BotClient:
         crop = cv2.resize(patch, None, fx=1.5, fy=1.5,
                           interpolation=cv2.INTER_CUBIC)
         items = self.ocr.read(crop)
+        # 单位模板（"m/s" / "au/s"）—— 之后**纯像素比对**就知道单位变没变 ✓ (~1ms ✓)
+        for t, _s, b in items:
+            tl = t.replace(" ", "").lower()
+            if "au/s" in tl or "m/s" in tl:
+                unit_key = "au/s" if "au/s" in tl else "m/s"
+                bx1, by1, bx2, by2 = (int(v) for v in b)
+                tpl = crop[by1:by2, bx1:bx2]
+                if tpl.size:
+                    self._speed_units[unit_key] = tpl.copy()
         text = "".join(t for t, _s, _b in items)
         text = text.replace(" ", "").replace(",", "").lower()
         m = re.search(r"([\d.]+)(au/s|m/s)", text)
@@ -667,6 +678,37 @@ class BotClient:
                 result = (None, "")
         self._speed_cache = (patch.copy(), result, now)
         return result
+
+    def speed_unit_fast(self) -> str | None:
+        """当前速度**单位**（纯像素比对 ✓ ~1ms ✓）-> ``"m/s"`` / ``"au/s"`` / ``None``
+
+        模板来自 OCR 真读到过一次的单位文字 ✓（:meth:`hud_speed` 自动存 ✓）——
+        之后每次只做 ``matchTemplate`` ✓ 不再 OCR ✓。
+        用途：「等落地」时**单位从 AU/s 变回 m/s = 跃迁结束** ✓ 毫秒级发现 ✓
+        """
+        if not self._speed_units:
+            return None
+        x1, y1, x2, y2 = getattr(
+            self.settings, "速度区域", (915, 965, 1010, 1002))
+        try:
+            img = self.grab()[y1:y2, x1:x2]
+            big = cv2.resize(img, None, fx=1.5, fy=1.5,
+                             interpolation=cv2.INTER_CUBIC)
+        except Exception:
+            return None
+        best: str | None = None
+        best_score = 0.0
+        for unit, tpl in self._speed_units.items():
+            if tpl.shape[0] > big.shape[0] or tpl.shape[1] > big.shape[1]:
+                continue
+            try:
+                score = float(cv2.matchTemplate(big, tpl,
+                                                cv2.TM_CCOEFF_NORMED).max())
+            except Exception:
+                continue
+            if score > best_score:
+                best_score, best = score, unit
+        return best if best_score >= 0.85 else None
 
     def is_warping(self) -> bool:
         """船在不在跃迁中 ✓（和「环绕中」同一块 HUD 状态区 ✓ 找「跃迁」✓）
@@ -721,27 +763,29 @@ class BotClient:
             return self.click_menu_text(x=cx, y=cy, pick="orbit")
 
     def lock_and_attack(self, row_rec: dict) -> bool:
-        """右键那一行 -> **读文字点「锁定目标」** ✓ -> 等锁好 -> 按无人机攻击键 ✓
+        """锁定那一行 -> 等锁好 -> 按无人机攻击键 ✓（**Ctrl 只按一下** ✓）
 
-        用户实测（2026-10-19 真打）：**总览单击只是选中，不是锁定** ✗ ——
-        按了 F 无人机还是「空闲」✗。锁定改走右键菜单的文字项 ✓（和跃迁/环绕同一条路 ✓）。
-        锁定需要时间 ✓（进度条）—— **等 2 秒再按 F** ✓（按早了白按 ✗）。
-        兜底：菜单没读到「锁定」-> 单击选中 + 直接按 F ✓（万一你的客户端是单击锁定 ✓
-        或目标已经锁好了 ✓ —— 已锁的菜单项是「解锁」✗ 不会被点到 ✓）
+        锁定方式（用户："锁定可以按快捷键、ctrl键不要一直按着" ✓）：
+
+        * ``settings.锁定快捷键`` 配了 -> 单击选中 + 按这个键 ✓（你在游戏里绑的
+          「锁定目标」快捷 ✓）—— **不碰 Ctrl** ✓
+        * 没配 -> **Ctrl+单击** ✓（Ctrl **只在点击那一下按住**，点完立刻松 ✓
+          —— roster 里有 finally 兜底，绝不会一直按着 ✗）
+
+        锁定需要时间（进度条 ✓）—— 等 2 秒再按 F ✓（按早了白按 ✗）。
         """
         b = row_rec["框"]
         row = ScanRow(index=0, top=(b[1] + b[3]) // 2 - 6,
                       bottom=(b[1] + b[3]) // 2 + 6, x1=b[0], x2=b[2])
-        cx = (row.x1 + row.x2) // 2
-        cy = (row.top + row.bottom) // 2
-        locked = False
+        hotkey = str(getattr(self.settings, "锁定快捷键", "") or "")
         with self.focus():
             human_pause(self.rng, (0.15, 0.3))
-            self._right_click_at(cx, cy)
-            locked = self.click_menu_text(x=cx, y=cy, pick="lock")
-            if not locked:
-                self.close_menu_safe()
+            if hotkey:
                 click_row(self.client, self.km(), row, rng=self.rng)
+                human_pause(self.rng, (0.15, 0.3))
+                self.press([hotkey], what="锁定目标")
+            else:
+                ctrl_click_row(self.client, self.km(), row, rng=self.rng)
         # 锁上要时间 ✓ —— 等 2 秒 ✓
         time.sleep(2.0)
         key = str(getattr(self.settings, "无人机攻击", "f") or "")
@@ -1432,6 +1476,7 @@ class BotClient:
         t_log = t0 + 30.0
         seen_warp = bool(assume_warping)
         stopped = 0
+        au_seen = False
         last_state = None
         last_speed: tuple[float | None, str] = (None, "")
         cap = timeout + 90.0                 # 真在跃迁时允许加时到这个硬上限 ✓
@@ -1478,18 +1523,32 @@ class BotClient:
                 seen_warp = True
                 self.say("   HUD：出现跃迁字样 ✓ —— 盯「距离 <= "
                          f"{land_dist:g}km」/ 速度 ✓")
+            # 速度**单位**：纯像素比对 ✓（AU/s -> m/s = 跃迁结束 ✓ ≈1ms ✓）
+            fast_unit = None
+            try:
+                fast_unit = self.speed_unit_fast()
+            except Exception:
+                fast_unit = None
+            if fast_unit == "au/s":
+                au_seen = True
+            elif fast_unit == "m/s" and (au_seen or last_speed[1] == "au/s"):
+                self.say("   ✅ 落地确认：速度单位 AU/s -> m/s ✓"
+                         "（像素比对 ≈1ms ✓ 直接放无人机 ✓）")
+                return "done"
             speed, unit = last_speed
             near = dist_km is None or dist_km <= land_dist * 4
-            if (not warping) or near:
+            if ((not warping) or near) and fast_unit != "au/s":
                 try:
                     speed, unit = self.hud_speed()
                 except Exception as exc:
                     self.say(f"⚠️ 读速度失败（{exc}）—— 稍后再看")
                     speed, unit = None, ""
                 last_speed = (speed, unit)
-                if unit == "au/s" and not seen_warp:
-                    seen_warp = True
-                    self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
+                if unit == "au/s":
+                    au_seen = True
+                    if not seen_warp:
+                        seen_warp = True
+                        self.say("   HUD：速度 AU/s ✓ —— 还在跃迁 ✓")
             # 判据 ①：距离 <= 落地距离阈值 ✓（用户：由跃迁中变成 <50km = 落地 ✓）
             if seen_warp and dist_km is not None and dist_km <= land_dist:
                 shown = f"{dist_km:.3g} km"

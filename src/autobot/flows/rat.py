@@ -149,13 +149,13 @@ class RatFlow(Flow):
             bot.escape(no_escape=args.no_escape)
             return "escaped"
 
-        # ---- ④.5 环绕（有残骸绕残骸 ✗，没有绕第一只怪 ✓ 环绕距离用游戏默认 ✓）----
+        # ---- ④.5 **落地第一件事：放无人机** ✓（用户：检测到落地直接释放无人机 ✓）----
         try:
-            bot.orbit_first()
+            bot.launch_drones()
         except Exception as exc:
-            bot.say(f"环绕没成（{exc}）—— 继续 ✓（不影响打怪 ✓）")
+            bot.say(f"放无人机失败（{exc}）—— 继续 ✓")
 
-        # ---- ⑤ 先锁定第一只 -> 放无人机（+ ⑥ 攻击装备）----
+        # ---- ⑤ 锁定第一只 -> 派机攻击（F ✓，Ctrl 只按一下 ✓）----
         #（放出来的无人机会打**已锁定**的那只 ✓；不锁它们就发呆 ✗）
         try:
             rows0 = bot.spawn_rows()
@@ -163,10 +163,17 @@ class RatFlow(Flow):
                 bot.say(f"先锁定：{rows0[0]['距离']} {rows0[0]['文本'][:20]} ✓")
                 bot.lock_and_attack(rows0[0])
             else:
-                bot.say("刷怪窗还没怪 —— 先放无人机（波次来了会自动锁 ✓）")
+                bot.say("刷怪窗还没怪 —— 波次来了会自动锁 ✓")
         except Exception as exc:
             bot.say(f"先锁定没成（{exc}）—— 继续 ✓")
-        bot.launch_drones()
+
+        # ---- ⑤.5 环绕（有残骸绕残骸 ✗，没有绕第一只怪 ✓ 环绕距离用游戏默认 ✓）----
+        try:
+            bot.orbit_first()
+        except Exception as exc:
+            bot.say(f"环绕没成（{exc}）—— 继续 ✓（不影响打怪 ✓）")
+
+        # ---- ⑥ 攻击装备 ----
         atk = list(_s(bot, "攻击装备", ()))
         if atk and not args.no_attack:
             bot.ensure_modules(atk, what="攻击装备")

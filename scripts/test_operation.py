@@ -1,6 +1,7 @@
 """操作的**完整稳定性 + 速度**测试 ✓（硬件 HID + 拟人轨迹 + 修饰键 + 点击 + 读取速度）
 
     uv run python scripts/test_operation.py          # 面板必须先关掉（一设备一实例 ✗）
+    uv run python scripts/test_operation.py --click  # 才做"真实鼠标移动+点击"（默认不动鼠标 ✓）
 
 测什么
 ------
@@ -29,6 +30,8 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE.parent / "src"))
+
+import argparse  # noqa: E402
 
 import settings  # noqa: E402
 from autobot.human import human_move_to  # noqa: E402
@@ -83,6 +86,10 @@ def cursor() -> tuple[int, int]:
     return int(pt.x), int(pt.y)
 
 
+class _SkipClick(Exception):
+    pass
+
+
 class Report:
     def __init__(self) -> None:
         self.lines: list[str] = []
@@ -116,6 +123,11 @@ def bench(fn, n: int = 5) -> list[float]:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description="操作稳定性 + 速度测试")
+    ap.add_argument("--click", action="store_true",
+                    help="真实移动鼠标并点击（默认**不动鼠标** ✓ —— 只会开设备/读速度 ✓）")
+    args = ap.parse_args()
+
     if u.FindWindowW(None, "EVE 机器人客户端"):
         print("面板还开着 ✗ —— 先关面板再跑（一设备一实例 ✓）")
         return 2
@@ -250,6 +262,15 @@ def main() -> int:
 
             # ================= C. 点击靶场 =================
             rep.section("C 点击靶场")
+            if not args.click:
+                rep.note("没加 --click：**不移动鼠标、不点击** ✓（安全默认 ✓）")
+                rep.note("要测点击：uv run python scripts/test_operation.py --click "
+                         "（会真的动你的鼠标 ✓ 先看 5 秒倒计时 ✓）")
+                raise _SkipClick()
+            print("\n⚠️ 5 秒后开始**真实鼠标移动 + 点击**（靶场窗口）—— 不想测就按 Ctrl+C ✗")
+            for i in range(5, 0, -1):
+                print(f"   {i}...")
+                time.sleep(1.0)
             for h in eve_hwnds:
                 u.ShowWindow(h, 6)          # SW_MINIMIZE
             time.sleep(0.8)
@@ -403,6 +424,8 @@ def main() -> int:
             all_up = all(not key_down(v) for v in VK.values())
             (rep.ok if all_up else rep.bad)(
                 f"结束全松：{ {k: key_down(v) for k, v in VK.items()} }")
+    except _SkipClick:
+        pass
     finally:
         if root is not None:
             try:

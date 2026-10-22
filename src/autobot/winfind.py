@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["find_boxes", "name_boxes", "ANCHORS", "interior_ratio", "CLASSES", "CLASS_CN"]
+__all__ = ["find_boxes", "name_boxes", "fingerprint", "fingerprint_matches",
+           "ANCHORS", "interior_ratio", "CLASSES", "CLASS_CN"]
 
 CLASSES = ["scanner", "warpwin", "local", "spawn", "friendly", "safespot", "drones",
            "prod"]
@@ -70,20 +71,32 @@ ANCHORS = (
 
 def interior_ratio(img, box) -> float:
     """框内"窗口底色"的占比（%）✓"""
+    import cv2
+
     x1, y1, x2, y2 = box
-    seg = img[y1:y2, x1:x2].reshape(-1, 3).astype(int)
-    if not len(seg):
+    seg = img[y1:y2, x1:x2]
+    if not seg.size:
         return 0.0
-    return 100.0 * (np.abs(seg - np.array(INTERIOR)).max(axis=1) <= 2).mean()
+    lo = np.array(INTERIOR, dtype=np.uint8) - 2
+    hi = np.array(INTERIOR, dtype=np.uint8) + 2
+    hit = cv2.inRange(seg, lo, hi)
+    return 100.0 * float(np.count_nonzero(hit)) / float(hit.size)
 
 
 def find_boxes(img) -> list:
-    """边框色掩膜 -> 洞 -> ``[((x1,y1,x2,y2), 底色占比), ...]`` ✓"""
+    """边框色掩膜 -> 洞 -> ``[((x1,y1,x2,y2), 底色占比), ...]`` ✓
+
+    .. note::
+       2026-10-20 提速 ✓：掩膜原来用 numpy 逐像素算（``abs(...).max(axis=2)``，
+       全屏 1920x1032 要 ~0.2 秒 ✗），换成 ``cv2.inRange`` ✓（C++ 里跑 ✓）——
+       语义一样（三通道都在 ±TOL 内 ✓），实测边框定位 0.2 -> 0.05 秒 ✓。
+    """
     import cv2
 
     h, w = img.shape[:2]
-    m = (np.abs(img.astype(int) - np.array(BORDER)).max(axis=2) <= TOL)
-    m = m.astype(np.uint8) * 255
+    lo = np.array(BORDER, dtype=np.uint8) - TOL
+    hi = np.array(BORDER, dtype=np.uint8) + TOL
+    m = cv2.inRange(img, lo, hi)
     m[0, :] = 255
     m[-1, :] = 255
     m[:, 0] = 255
@@ -108,7 +121,58 @@ def find_boxes(img) -> list:
     return out
 
 
-def name_boxes(ocr, img, boxes, *, title_h: int = 42, gap: int = 8) -> dict:
+THUMB = (24, 96)
+"""标题行缩略图的尺寸 ``(高, 宽)`` ✓ —— 用来判断"还是那几扇窗吗" ✓
+
+尺寸是**量出来的** ✓（2026-10-20）：12x48 太粗 ✗ ——「刷怪」和「友军」
+在缩略图上几乎一样 ✗（区别不到 1 个灰度级 ✓）；24x96 就能分开 ✓。
+"""
+
+
+def fingerprint(img, boxes) -> list:
+    """每扇窗**标题行的缩略图**（灰度字节 ✓）—— 判断"窗有没有变" ✓
+
+    用途：标题条一模一样 -> 名字也一定一样 ✓，就不用再 OCR 一遍 ✓
+    （2026-10-20 提速：第一次 `windows()` 冷启动要 2.3 秒 ✗，比一次预检都慢 ✗）。
+    窗口挪了 / 关了 / 换了总览那一页 -> 缩略图必然变 ✗ -> 老老实实 OCR ✓。
+    """
+    import cv2
+
+    h, w = THUMB
+    out = []
+    for x1, y1, x2, y2 in boxes:
+        strip = img[y1:min(y2, y1 + 42), x1:x2]
+        if not strip.size:
+            out.append(b"")
+            continue
+        gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+        out.append(cv2.resize(gray, (w, h), interpolation=cv2.INTER_AREA).tobytes())
+    return out
+
+
+def fingerprint_matches(old, new, *, changed: float = 0.005, diff: int = 30) -> bool:
+    """两批缩略图是不是**同一批窗** ✓ —— 看"变了多少像素" ✓
+
+    指标用 **``|差| > 30 的像素占比``** ✓（不是平均差 ✗）——
+    2026-10-20 实测（真机连抓两帧 ✓）：
+        * 同一批窗：**0.00%** ✓（抗锯齿/噪声都远小于 30 个灰度级 ✓）
+        * 抹掉一扇窗的标题：**4.0%** ✗
+    平均差不行 ✗ —— 标题只占一小块，平均下来「刷怪」和「友军」只差 1.5 个灰度级 ✓
+    （和噪声一个量级 ✗），分不开 ✗。
+    """
+    if not old or not new or len(old) != len(new):
+        return False
+    for a, b in zip(old, new):
+        if not a or not b or len(a) != len(b):
+            return False
+        pa = np.frombuffer(a, dtype=np.uint8).astype(np.int16)
+        pb = np.frombuffer(b, dtype=np.uint8).astype(np.int16)
+        if float((np.abs(pa - pb) > diff).mean()) > changed:
+            return False
+    return True
+
+
+def name_boxes(ocr, img, boxes, *, title_h: int = 42, gap: int = 4) -> dict:
     """给候选框**读标题行**命名 ✓ -> ``{类名: 框}``
 
     * 每个框只切**标题行** ✓（上沿 ~42px ✓）

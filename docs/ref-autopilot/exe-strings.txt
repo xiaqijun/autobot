@@ -1,0 +1,57 @@
+exe 170.9 MB；下面按主题列出**文件里真实出现过的**字符串（ASCII / UTF-8 ✓ P/Invoke 名与配置键就是这种编码 ✓）
+
+
+===== 抓屏 / 窗口 =====
+  CopyFromScreen                   出现 1 次
+  BitBlt                           出现 11 次
+  PrintWindow                      出现 3 次
+  DwmGetWindowAttribute            出现 1 次
+  GetWindowRect                    出现 9 次
+  GetClientRect                    出现 11 次
+  ClientToScreen                   出现 9 次
+  WindowFromPoint                  出现 12 次
+  EnumWindows                      出现 9 次
+  FindWindow                       出现 6 次
+  SetForegroundWindow              出现 8 次
+  GetForegroundWindow              出现 6 次
+  ShowWindow                       出现 17 次
+  IsWindowVisible                  出现 9 次
+  GetDC                            出现 13 次
+  ReleaseDC                        出现 9 次
+  CreateCompatibleDC               出现 7 次
+
+===== 输入 =====
+  SendInput                        出现 7 次
+  SetCursorPos                     出现 5 次
+  GetCursorPos                     出现 13 次
+  BlockInput                       出现 3 次
+  ResetKeyboardUsingSendInput      出现 1 次
+
+===== 视觉 / 推理 =====
+  GdiPlus                          出现 22 次
+  Bitmap                           出现 1012 次
+
+===== 内存 / 进程 =====
+  ReadProcessMemory                出现 3 次
+  WriteProcessMemory               出现 2 次
+  OpenProcess                      出现 22 次
+  VirtualQueryEx                   出现 1 次
+
+===== 托管 / 运行库 =====
+  mscoree                          出现 224 次
+  coreclr                          出现 16 次
+  System.Drawing                   出现 1270 次
+  System.Windows                   出现 7818 次
+  PresentationFramework            出现 530 次
+  YamlDotNet                       出现 96 次
+
+===== 日志 / 状态 =====
+  RESET                            出现 65 次
+  NOMOVE                           出现 7 次
+  Warp                             出现 6 次
+  warp                             出现 2 次
+  anchor                           出现 34 次
+  Bookmark                         出现 17 次
+  retreat                          出现 1 次
+  loot                             出现 1 次
+  navigate                         出现 34 次

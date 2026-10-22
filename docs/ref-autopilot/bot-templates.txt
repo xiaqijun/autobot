@@ -1,0 +1,18 @@
+===== BotLogic0Jump.yaml =====
+targetBM: 0 safe
+versionConfig: 221122
+BotType: BotLogic0Jump
+
+===== BotLogicAlert.yaml =====
+watchLocal: true
+watchOverview: false
+alertSound: w_hostile.mp3
+versionConfig: 221122
+BotType: BotLogicAlert
+
+===== 预警.yaml =====
+watchLocal: false
+watchOverview: true
+alertSound: w_hostile.mp3
+versionConfig: 221122
+BotType: BotLogicAlert

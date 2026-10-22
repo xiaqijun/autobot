@@ -14,7 +14,17 @@
 --------------------------------------------
     ->  {"png": "<裁好的图片路径>"}
     <-  [["0m", 0.98, [x1, y1, x2, y2]], ...]      # 坐标是图片内的
+
+    两段式（快路，2026-10-21 加 ✓）::
+
+    ->  {"png": ..., "fast": true, "params": {"min_h": 10, "max_w": 300, "max_boxes": 16}}
+    <-  同上
+
     ->  {"cmd": "quit"}
+
+.. important::
+   ``fast`` 必须在**这个子进程里**跑 ✓ —— 父进程里一旦跑 onnxruntime，
+   之后的抓帧就会访问违例（见模块开头 ✓）。所以协议里给参数、这边执行 ✓。
 """
 
 from __future__ import annotations
@@ -47,9 +57,18 @@ def main() -> int:
             continue
         if req.get("cmd") == "quit":
             break
+        if req.get("cmd") == "ping":
+            # **心跳** ✓（面板每 30 秒探一次 ✓）—— 它挂了就立刻重启 ✓ 别等下一次 OCR ✗
+            out.write(json.dumps({"pong": True}) + "\n")
+            out.flush()
+            continue
         img = cv2.imread(req["png"])
         if img is None:
             items = []
+        elif req.get("fast"):
+            kw = dict(req.get("params") or {})
+            items = [[t, round(s, 4), list(b)]
+                     for t, s, b in rr.ocr_fast(img, **kw)]
         else:
             items = [[t, round(s, 4), list(b)] for t, s, b in rr.ocr(img)]
         out.write(json.dumps(items, ensure_ascii=False) + "\n")

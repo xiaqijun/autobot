@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from .jdkey import JDKeyDevice, Mode, Modifier, MouseButton
+from .jdkey import release_all as _release_all
 
 __all__ = [
     "HumanProfile",
@@ -395,7 +396,9 @@ def human_key(
         # **不管出没出岔子，最后都必须松修饰键** ✗✗
         #（实测血案：中途一断，Ctrl 就卡在"按住"状态 ✗ ——
         #  之后所有点击都变成 Ctrl+点击，全乱 ✗。宁可多松一次，绝不卡住 ✓）
-        km.keyboard(Mode.MANUAL, 0, [])
+        # 2026-10-20：用户反馈"alt 好像没松开" ✓ —— 一遍报文会**偶发丢包** ✗，
+        # 所以这里**连发两遍** ✓（见 :func:`autobot.jdkey.release_all` ✓）
+        _release_all(km, rounds=2)
 
 
 # --------------------------------------------------------------------------
@@ -426,7 +429,7 @@ def _tap(
             km.keyboard(Mode.MANUAL, modifiers, [])
             time.sleep(hold * rng.uniform(0.35, 0.75))
     finally:
-        km.keyboard(Mode.MANUAL, 0, [])
+        _release_all(km, rounds=2)          # 同上：**发两遍** ✓ 丢一个包也不卡 ✓
 
 
 def human_type(

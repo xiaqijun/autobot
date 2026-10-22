@@ -1,0 +1,47 @@
+样本：20261008 0832 EVE - Marathonia Xex.log（18.6 MB）
+
+== 状态词 ==
+  NOMOVE                       8772
+  PAXPMC                       115
+  LCBC                         71
+
+== 计数器 ==
+  update                       20267
+  retreat                      20267
+  rat                          20267
+  warp                         20267
+  loot                         20267
+  navigate                     20263
+  Navigating                   7989
+  10                           2675
+  14                           2673
+  11                           2663
+  9                            2662
+  12                           2654
+  15                           2649
+  13                           2624
+  8                            1201
+  16                           469
+  grace                        2
+
+== 那行 `(r,g,b) 置信 / …` 里的状态段 ==
+  update:0 retreat:0 rat:0 warp:0 loot:0 navigate:0 11535
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:0 4088
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:3 3325
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:110 270
+  update:1 retreat:-1 rat:0 warp:0 loot:0 navigate:0 244
+  update:-1 retreat:2 rat:0 warp:1 loot:0 navigate:0 122
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:1 91
+  update:0 retreat:0 rat:2 warp:0 loot:0 navigate:0 91
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:105 90
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:2 90
+  update:-102 retreat:-1 rat:0 warp:0 loot:0 navigate:0 90
+  update:1 retreat:-1 rat:1 warp:0 loot:0 navigate:0 61
+  update:-2 retreat:2 rat:0 warp:1 loot:0 navigate:0 33
+  update:0 retreat:0 rat:-1 warp:1 loot:0 navigate:0 33
+  update:0 retreat:0 rat:1 warp:0 loot:0 navigate:101 33
+  update:-1 retreat:2 rat:0 warp:0 loot:0 navigate:0 20
+  update:-102 retreat:-1 rat:1 warp:0 loot:0 navigate:0 19
+  update:-2 retreat:2 rat:0 warp:0 loot:0 navigate:0 5
+  update:-1 retreat:1 rat:0 warp:0 loot:0 navigate:0 4
+  update:-1 retreat:4 rat:0 warp:0 loot:0 navigate:0 4

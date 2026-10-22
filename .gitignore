@@ -46,3 +46,14 @@ ui_profiles/yolo/*.txt
 ui_profiles/profiles/
 # 操作测试报告
 ui_profiles/op_test_*.txt
+
+# OCR 子进程的 stderr（排障用，运行期生成 ✓）
+ui_profiles/yolo/*.log
+# 占点冷却表（运行期生成 ✓）
+ui_profiles/site_cooldown.json
+# 菜单字模库（运行期学习，丢了会重新学 —— 所以不进 git ✓）
+ui_profiles/glyphs/
+# 菜单动作记忆（运行期学的位置 ✓ 布局变了会自动重学 ✓）
+ui_profiles/yolo/menu_plan.json
+# 「校准/学习」之类的运行期状态文件（如果有 ✓）
+ui_profiles/yolo/scales.json

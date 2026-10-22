@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -81,6 +82,12 @@ _HWND_TOP = 0
 _HWND_TOPMOST = -1
 _HWND_NOTOPMOST = -2
 _SWP_NOSIZE, _SWP_NOMOVE, _SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+
+_LAST_FOCUS_STEP = "?"
+"""上一次 :func:`ensure_foreground` 走到哪一步成的 ✓（"already/setfg/attach/switch/failed" ✓）
+
+只为了排障时能说清楚"是第几步没拿到前台" ✓（不然只知道"没拿到" ✗）。
+"""
 
 
 class WindowError(RuntimeError):
@@ -489,6 +496,58 @@ def drop_topmost(hwnd: int) -> None:
         raise WindowError(f"SetWindowPos 失败: {ctypes.get_last_error()}")
 
 
+def release_os_modifiers() -> None:
+    """把**系统层**可能卡住的修饰键松开 ✓（ALT / CTRL / SHIFT / WIN ✓）
+
+    为什么要有这个 ✗
+    ----------------
+    我们的"全松"走 HID（:func:`autobot.jdkey.release_all` ✓）—— 只管**自己发的**键 ✓。
+    系统层卡住的修饰键它管不着 ✗：
+        * 老版本抢焦点会 ``keybd_event(VK_MENU)`` 亮一下 ALT ✗（2026-10-20 已删除 ✓）
+        * 用户自己按着不放的（切窗口、菜单之类 ✓）
+    HID 松不掉这些 ✗ —— 补一发 OS 层的"弹起" ✓（只发 KEYUP ✓ 按错了也没有副作用 ✓）。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        keyup = 0x0002
+        for vk in (0x12, 0x11, 0x10, 0x5B, 0x5C):   # ALT / CTRL / SHIFT / LWIN / RWIN
+            _user32.keybd_event(vk, 0, keyup, 0)
+    except Exception:
+        pass
+
+
+def activate_client(hwnd: int | None = None, *, character: str | None = None) -> bool:
+    """**把 EVE 客户端切到前台** ✓（最小化就先还原 ✓）—— 切屏热键 / CLI 共用 ✓
+
+    对齐 **EVE-O Preview** 的 ``ActivateWindow`` ✓：它也是"先激活、最小化才还原" ✓
+    （我们多一步：还原之后再激活一次 ✓ 刚还原的窗口有时拿不到焦点 ✗）。
+
+    :param hwnd: 指定窗口 ✓；不给就现场找（多开时用 ``character`` 挑 ✓）
+    :return: ``True`` = 现在它真的在前台 ✓（``False`` = 拿不到，日志会说明 ✗）
+    """
+    if sys.platform != "win32":
+        return False
+    if hwnd is None:
+        client = find_client(character) if character else None
+        if client is None:
+            clients = find_eve_clients()
+            if not clients:
+                return False
+            client = clients[0]
+        hwnd = client.hwnd
+    if not _user32.IsWindow(wintypes.HWND(hwnd)):
+        return False
+    if is_minimized(hwnd):
+        restore_window(hwnd, activate=True)
+        time.sleep(0.25)
+    if ensure_foreground(hwnd):
+        return True
+    # 刚还原的窗口有时第一次抢不到 ✓ —— 再试一发（这里不按任何键 ✓）
+    time.sleep(0.2)
+    return ensure_foreground(hwnd)
+
+
 def ensure_foreground(hwnd: int) -> bool:
     """确保 ``hwnd`` **真的拿到了前台焦点**（返回成功与否 ✓）
 
@@ -498,13 +557,24 @@ def ensure_foreground(hwnd: int) -> bool:
        实测：面板里点按钮 → 按键确实发出去了（日志 ✓ shift+f ✓），
        游戏一点反应没有 ✗ —— 因为 **HID 是真键盘，只会送到前台窗口** ✓
 
-    这里三重保险 ✓：
+    这里三重保险 ✓（2026-10-20 对着 **EVE-O Preview** 的 ``WindowManager`` 对过 ✓）：
 
         1 先看是不是已经是前台 —— 是就直接过 ✓
-        2 ``AttachThreadInput`` 把我们的线程挂到当前前台线程上，再
-          ``SetForegroundWindow``（挂在一起后系统就认"同一个输入队列" ✓）
-        3 再不行：亮一下 ALT 键（老牌 trick —— 让系统认这是一次"用户输入" ✓）
+        2 ``SetForegroundWindow`` + **``SetFocus``**（EVE-O 就是这么干的 ✓ ——
+          对键盘来说**焦点**才是关键 ✓ 光有前台不够 ✓）
+        3 再不行：``AttachThreadInput`` 挂到当前前台线程再激活 ✓
+        4 再不行：``SwitchToThisWindow``（= 任务栏点一下那种切换 ✓ **不碰键盘** ✓）
+
+    .. important::
+       **不要再用"亮一下 ALT"那一招** ✗✗ —— 2026-10-20 用户："跃迁的时候又按了 alt 键" ✗。
+       老代码在最后一步 ``keybd_event(0x12)`` 按下再弹起 ✓，两个问题：
+         * ALT 会**弹游戏/系统的菜单** ✗（用户直接看见了 ✗）
+         * 它是 **OS 层**的按键（不走 HID ✗）—— 万一在"按下"和"弹起"之间出事 ✗，
+           ``release_all()``（只发 HID 报文 ✓）**松不掉它** ✗（"alt 卡住"就是这么来的 ✓）
+       现在换 ``SwitchToThisWindow`` ✓：同样的效果 ✓ 一个键都不碰 ✓。
+       （EVE-O Preview 源码里也**没有** ALT 这一招 ✓ 印证了 ✓）
     """
+    global _LAST_FOCUS_STEP
     if sys.platform != "win32":
         return False
 
@@ -517,12 +587,45 @@ def ensure_foreground(hwnd: int) -> bool:
     def front() -> int:
         return int(u32.GetForegroundWindow() or 0)
 
-    if front() == int(hwnd):
+    def same_window(f: int, h: int) -> bool:
+        """前台窗口**是不是这一扇**（或它的子窗口 ✓）
+
+        .. important::
+           2026-10-21 00:08 实弹踩过 ✗：游戏明明已经在前台、点击也真的生效了 ✓
+           （菜单弹出来了 ✓），``GetForegroundWindow()`` 却返回**子窗口** ✗ ->
+           ``front() != hwnd`` 成立 ✗ -> 白报一条
+           ``⚠️ 游戏窗口没拿到前台焦点（最后一步：failed）`` ✓ 吓人 ✓。
+           所以比较时把 **GA_ROOTOWNER / GA_ROOT** 也认上 ✓（只要根是它就算成功 ✓）。
+        """
+        if f == h:
+            return True
+        try:
+            u32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+            u32.GetAncestor.restype = wintypes.HWND
+            for flag in (3, 2):                   # GA_ROOTOWNER=3 / GA_ROOT=2 ✓
+                root = int(u32.GetAncestor(wintypes.HWND(f), flag) or 0)
+                if root == h:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def focus(h: int) -> None:
+        """**设焦点** ✓ —— EVE-O Preview 也是 ``SetFocus`` + 前台一起要 ✓"""
+        try:
+            u32.SetFocus(wintypes.HWND(h))
+        except Exception:
+            pass
+
+    if same_window(front(), int(hwnd)):
+        _LAST_FOCUS_STEP = "already"
         return True
 
-    # ① 普通激活
+    # ① 普通激活（EVE-O Preview 的做法 ✓：SetForegroundWindow + SetFocus ✓）
     u32.SetForegroundWindow(wintypes.HWND(hwnd))
-    if front() == int(hwnd):
+    focus(hwnd)
+    if same_window(front(), int(hwnd)):
+        _LAST_FOCUS_STEP = "setfg"
         return True
 
     # ② AttachThreadInput 之后再激活
@@ -536,13 +639,24 @@ def ensure_foreground(hwnd: int) -> bool:
         if fg and tid_fg and tid_fg != tid_me:
             attached = bool(u32.AttachThreadInput(tid_fg, tid_me, True))
         u32.SetForegroundWindow(wintypes.HWND(hwnd))
-        ok = front() == int(hwnd)
-        if not ok:
-            # ③ ALT 一按一放（0x12 = VK_MENU；0 = 按下，2 = 弹起）
-            u32.keybd_event(0x12, 0, 0, 0)
-            u32.keybd_event(0x12, 0, 2, 0)
+        focus(hwnd)
+        ok = same_window(front(), int(hwnd))
+        if ok:
+            _LAST_FOCUS_STEP = "attach"
+        else:
+            # ③ **换窗口顺序**（不按任何键 ✓）——
+            # 老代码这里"亮一下 ALT" ✗：会弹菜单 ✗，而且是 OS 层按键、
+            # HID 的 release_all 松不掉 ✗（见上面 important ✓）。
+            try:
+                u32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
+                u32.SwitchToThisWindow(wintypes.HWND(hwnd), True)
+            except Exception:
+                pass
+            time.sleep(0.12)
             u32.SetForegroundWindow(wintypes.HWND(hwnd))
-            ok = front() == int(hwnd)
+            focus(hwnd)
+            ok = same_window(front(), int(hwnd))
+            _LAST_FOCUS_STEP = "switch" if ok else "failed"
     finally:
         if attached:
             u32.AttachThreadInput(tid_fg, tid_me, False)

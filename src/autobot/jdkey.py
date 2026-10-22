@@ -105,7 +105,18 @@ class Modifier(IntEnum):
 
 
 class MouseButton(IntEnum):
-    """鼠标按键位掩码（状态保持，需要显式松开）。"""
+    """鼠标按键位掩码（状态保持，需要显式松开）。
+
+    .. important::
+       **只有这三个** ✓ —— 2026-10-20 实测（低级鼠标钩子 ``WH_MOUSE_LL`` 抓事件 ✓）：
+       ``1<<3`` / ``1<<4``（标准 HID 里是 X1 后退 / X2 前进）**不是侧键** ✗ ——
+       抓不到任何 ``WM_XBUTTON`` 事件 ✓；厂商头文件 ``AutoKeyBoard.h`` 也只定义了
+       三个 ``FLAG_MOUSE_*`` ✓。
+
+       更坑的是：**发这些高位会蹦出莫名其妙的左键事件** ✗（实测发 ``1<<3`` 冒出
+       "左键按下" ✓、``1<<4`` 冒出"左键弹起" ✓）—— 固件不认就是未定义行为 ✗。
+       所以**别往 buttons 里塞 0~7 以外的值** ✗（``release_all`` 发 0 ✓ 没问题 ✓）。
+    """
 
     LEFT = 1 << 0
     RIGHT = 1 << 1
@@ -237,9 +248,12 @@ def build_mouse_report(
 ) -> bytes:
     """构造 64 字节鼠标报文体。``dx``/``dy`` 会被截断为低 8 位（与硬件一致）。
 
-    :param wheel: 滚轮。**官方 DLL 里这一字节恒为 0**（见 ``docs/protocol.md``），
-        协议上留了位置但从未验证。这里开放出来是为了试出设备到底认不认——
-        见 ``scripts/test_wheel.py``。在验证清楚之前别在正式流程里用它。
+    :param wheel: 滚轮，**int8 有符号** ✓（正 = 向上，负 = 向下 ✓）。
+        官方 DLL 里这一字节恒填 0 ✓，但设备**认它** ✓ —— 2026-10-20 又验了一遍
+        （Tk 探针，窗口置顶 + 指针挪进窗口 ✓）：``+2`` -> Tk delta **+240** ✓、
+        ``-2`` -> **-240** ✓、``+1`` -> **+120** ✓，**1 单位 = 1 格 = 120 delta** ✓，
+        内容真的跟着滚动 ✓。要"拟人地滚"用 :meth:`JDKeyDevice.scroll` /
+        :func:`autobot.human.human_scroll` ✓（拆成 1~3 格 + 停顿 ✓）。
     """
     body = bytearray(BODY_SIZE)
     body[0] = TYPE_MOUSE
@@ -451,7 +465,6 @@ class JDKeyDevice:
     def modifier_up(self) -> None:
         """松开所有修饰键。"""
         self.keyboard(Mode.MANUAL, 0, [])
-
     def type_text(self, text: str, *, interval: float = 0.03) -> None:
         """以自动弹起模式输入一段可见 ASCII 文本。
 
@@ -774,3 +787,24 @@ def _char_to_key(ch: str) -> tuple[int | None, int]:
     if ch.isupper():
         return KEYS[ch.lower()], int(Modifier.LSHIFT)
     return None, 0
+
+def release_all(km: "JDKeyDevice", *, rounds: int = 3, gap: float = 0.03) -> None:
+    """**全松**：键盘修饰键 + 鼠标键，**连发几遍** ✓
+
+    .. important::
+       一遍**不够** ✗ —— 2026-10-20 实测：面板里点完「开防御装备」（alt+f1 / alt+f2）
+       之后用户反馈"alt 好像没松开" ✓。原因就是这个设备**偶发丢一个"松开"包** ✗
+       （代码里早就记着这条："HID 偶发丢一个松开包就会卡住" ✓），
+       而关闭面板 / 应急 release / 每次按键的兜底**都只发了一遍** ✗。
+
+       松错没有代价 ✓，卡住代价很大 ✗（修饰键卡着 = 之后所有点击都变成
+       Alt+单击 / Ctrl+单击 ✗）。所以：**关键路径一律发多遍** ✓。
+    """
+    for i in range(max(1, rounds)):
+        try:
+            km.keyboard(Mode.MANUAL, 0, [])
+            km.mouse(0)
+        except Exception:
+            pass
+        if gap and i + 1 < rounds:
+            time.sleep(gap)

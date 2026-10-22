@@ -19,14 +19,48 @@ import re
 from .scanner import ScanRow
 
 __all__ = ["ROW_TOL", "STATES", "TYPES", "group_rows", "parse_rows", "classify",
-           "is_keep", "distance_au", "read_anomalies", "row_box"]
+           "is_keep", "distance_au", "read_anomalies", "row_box", "split_distance"]
 
 ROW_TOL = 12
 """同一行的文字块，y 差小于它就算一行 ✓"""
 
 DIST_RE = re.compile(r"^[\d][\d.,]*(au|km|k|m)$", re.I)
+DIST_PREFIX_RE = re.compile(r"^\s*(\d[\d.,]*\s*(?:au|km|k|m))(?=\D|$)", re.I)
+"""距离**粘在名字前面**时切出来 ✓（``"29km皮特篡夺者*"`` -> ``("29km", "皮特篡夺者*")`` ✓）"""
 ID_RE = re.compile(r"^[A-Z0-9]{3}-[A-Z0-9]{3}$")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def split_distance(text: str):
+    r"""把「距离」从一块文字里切出来 ✓ -> ``(距离, 剩下的名字)`` ✓；不是距离块 -> ``None`` ✓
+
+    .. important::
+       **2026-10-20 22:48 实弹**（用户："刷怪窗有怪没有识别出来" ✗）：
+       总览里明明有 7 只怪 ✓，机器人却读到 0 行 ✗。现场 OCR 原文只有一块::
+
+           29km皮特篡夺者*        <- 距离和名字被 OCR **并成一块** ✗
+
+       老代码要求整块**正好**是 ``^\d+(au|km|k|m)$`` ✗ -> 这块不算距离 ✗ ->
+       那一行被当成"表头 / 空窗提示"**整行丢掉** ✗✗（`_table_rows` 里 `if not dist: continue` ✓）。
+       OCR 什么时候把两列并一块是**随机**的 ✓（同一帧放大 1.5 倍又会拆开 ✓）——
+       所以不能赌切分 ✓，改成"**块以距离开头**就认" ✓。
+
+    例::
+
+        "29km皮特篡夺者*"   -> ("29km", "皮特篡夺者*")
+        "距离"              -> None        （表头 ✗）
+        "55 km"            -> ("55 km", "")  （整块就是距离 ✓ 老行为 ✓）
+        "没有发现任何东西"   -> None
+    """
+    t = str(text).strip()
+    if not t:
+        return None
+    if DIST_RE.match(t.replace(" ", "").replace("　", "")):
+        return t, ""                       # 整块就是距离 ✓（最常见 ✓）
+    m = DIST_PREFIX_RE.match(t)
+    if m is None:
+        return None
+    return m.group(1), t[m.end():].strip()
 
 STATES = ("废弃", "荒废", "隐秘", "隐蔽", "遗弃", "失控", "坍缩")
 """异常名的**状态前缀**（扫描器里实测出现过的 ✓）"""
@@ -122,6 +156,43 @@ def distance_au(text: str) -> float:
     if unit in ("k", "km"):
         return n / 149_597_871 * (1000 if unit == "k" else 1)
     return n / 1.496e11                        # 米
+
+
+AU_KM = 149_597_871.0
+"""1 AU = 多少千米 ✓（EVE 用的就是这个数 ✓）"""
+
+
+def distance_km(text: str) -> float:
+    """``51.93AU`` / ``13,394k`` / ``12,345km`` / ``450m`` -> **千米**（认不出 = ``inf`` ✓）
+
+    占点判定按千米比 ✓（``settings.友军距离阈值_km`` 是千米 ✓）——
+    友军窗那一列可能是 ``12,345km`` 也可能是 ``3.2au``，得先统一 ✓。
+    **不绕** :func:`distance_au` ✗ —— 那里面"米"用的是 1.496e11，
+    转来转去会掉精度 ✓（``450m`` 变成 0.449993… ✓）。
+
+    >>> round(distance_km("12,345km"), 1)
+    12345.0
+    >>> round(distance_km("450m"), 2)
+    0.45
+    >>> distance_km("")
+    inf
+    """
+    t = text.replace(" ", "").replace(",", "").lower()
+    m = re.match(r"^([\d.]+)(au|km|k|m)?", t)
+    if not m:
+        return float("inf")
+    try:
+        n = float(m.group(1))
+    except ValueError:
+        return float("inf")
+    unit = m.group(2) or "au"                 # 没单位按 AU ✓（和 distance_au 一致 ✓）
+    if unit == "au":
+        return n * AU_KM
+    if unit == "k":
+        return n * 1000.0
+    if unit == "km":
+        return n
+    return n / 1000.0                         # 米 ✓
 
 
 def read_anomalies(ocr_client, img, box, *, keep_state: str = "废弃",

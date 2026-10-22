@@ -1,0 +1,137 @@
+扫了 56 个 yaml，134 个不同的键
+
+键                                   出现  示例值
+BotType                             55  BotLogic0Jump | BotLogicDPS | RatAnomCarrier
+TickIntervalMS                      50  1200 | 1200                             脚本的操作速度，速度过快可能会导致操作出问题 | 2000
+DockBM                              46  dock              进站的建筑位标点 | dock | 2
+SafeBookmark                        46  safe                                规避安全点名称    大小写要于游戏里的点一致 | 0 | safe
+HostileTags                         46  ↙本地遇到什么声望的时候规避 | [Terrible,Bad,No,Neutral] | [Terrible,No,Bad,Neutral]
+TicksToWaitAfterHostileLeave        46  600        来敌对后的休息时间 600大约是10分多钟 | 30 | 300
+RepBookmark                         46  safe                               低血回到位标点名称 大小写要于游戏里的点一致 | 0 | 1
+EwarTags                            45  []                                          攻击电子战的类别（电子战类型：1 | [web] | []
+LockSpecialRats                     45  true                             锁定特殊名字的怪 | false | true
+SpecialRatNames                     45  ↙特殊名字怪的名称 （会按照填写顺序开始锁定攻击） 一般用上一条 | [] | [A,a,B,b,C,c,D,d,E,e,S,s,U,u,K,k,Factory
+MaxTargetCount                      45  10                               最大锁定目标数量 | 3 | 10
+ValidNPCRangeM                      43  150000                      怪物超过150KM就会跳走 | 150000
+TimeToRest                          43  1830                                   到了本地电脑时间后刷完最后一个异常返回安全 | 1800 | 1500
+CloseClientAfterRested              43  false                  不刷以后自动下线  开起true 关闭false | true | false
+MaxCamperTicks                      43  7200                         本地来蹲子后多久直接下线 | 7200 | 14400
+MaxBadCamperTicks                   43  1800                   本地来特定名字的蹲子后多久下线 | 1800 | 2
+BadCamperNames                      43  []                            输入特定蹲子的ID | [] | [Ling Jihua,Yovana RourRour,DDDan
+ClearOccupiedAnomsIfNoRunnableAnoms    43  false             是否清除之前被别人占据的异常，如果打开本地异常太少可能会在其他人的异常里乱蹦被发现是 | false | true
+DefaultWarpToAnomDistanceKM         43  30                              默认跃迁距离 0 10 20 30 50 100 | 50 | 0
+AnchorType                          43  NOMOVE                                                   进入异 | Orbitentity | FOL
+AnchorSpeed                         43  50                                                           | 50
+KeyInventory                        43  c                                      打开货柜默认按键（默认的是ALT+C需要改 | c
+LowHPShield                         43  -1                                    护盾低血百分之多少回低血位标旁边补血  使用 | 25 | 10
+LowHPArmor                          43  10                                   装甲低血百分之多少回低血位标旁边补血 | 90 | 50
+ActivatePropOnWarp                  43  true                      是否在起跳时开一轮推子（需要把推子自动循环关闭） | false | true
+AvoidBadSpawns                      43  true                             是否自动规避泰坦 无畏 航母 菱形怪 | true
+BadSpawns1                          43  
+WarnOnBlue                          43  false                                  本地来蓝是否报警 | false
+BlueTags                            43  [Good,Excellent]                      选择Good+5还是Excellent+10 | [Good,Excellent] 
+RetreatOnNewsig                     43  true                           本地刷新新的信号直接休息（防止新刷虫洞） | false
+UseTurrents                         43  false | true
+UseTurrentsDistanceM                43  30000 | 60000 | 50000
+AlwaysOnProp                        41  true | false | False
+TurrentsEngageNames                 41  [] | [A,a,B,b,C,c,D,d,E,e,S,s,U,u,K,k,Factory] | [A,a,B,b,C,c,D,d,E,e,S,s]
+AnomsToRun                          40  ↙ 刷的什么异常 | [Haven,Forsaken Hub@20] | [Guristas Rally Point]
+AnomOrder                           40  NEAREST                                                    跳 | nearest | NEAREST
+AvoidGasHavens                      39  false                                                    是否规 | true | False
+EntityToAnchor                      38  []
+versionConfig                       36  221122
+GroupName                           24  PS         此项覆盖至其他常规配置列表内则实行联动，比如yst挂在门口，死角放航母，yst规避联动航母规避。 | PS | fisher
+AdditionalWaitTick                  24  0                               随机多休息多少tick=上面一行+此行 | 0 | 10
+BossName                            23  ' '                如此填写空格则每次都会做点，配合MTU使用，如需只做BOSS则填写BOSS名字 | Dread|Dark Blood|Tr
+EnergyTurrent                       22  true | false
+GroupSize                           22  0 | 4 | 5
+CoopMode                            22  true
+MakeBookmark                        22  true | false
+ManMakeBookmark                     22  做点角色名 需设置保存位标按键为b | Ravenstern01 | Alica Itinene
+NumDrones                           21  4 | 5 | 2
+KeyLaunchDrones                     21  u
+KeyRecallDrones                     21  i
+KeyDronesEngage                     21  g
+LootBoss                            21  true | false
+MinValueToLoot                      19  5000 | 0
+UseDronesAsMainDPS                  19  true
+WaitForDronesToReturn               19  true
+MaxDroneIdleTicks                   19  5 | 10
+DronesEngageNames                   19  [] | [P]
+KeyReconnectDrones                  19  t
+UndockDuration                      19  30
+MarauderMode                        18  false
+BadEntity                           18  []
+RecallDronesUnderAttack             18  true
+FofMode                             16  false
+MaxRatHours                         16  23
+RecallDronesOnWaveEnd               16  true
+NewWaveDelta                        16  5
+SecondsBeforeRelaunchDrones         16  5
+AnomsToRDOWE                        16  [GasHaven] | []
+KeepPropActiveOnLowHP               16  false
+LockAll                              7  true                                          锁定总览一切怪 | false | true
+shield                               4  30 | 90
+armor                                4  80
+targetBM                             3  0 safe
+depositBM                            3  dock
+BookmarkTimeout                      3  70
+CargoFullRatio                       3  0.8
+LootPrefix                           3  Spot | spot
+BMPrefix                             3  0f | GY
+goodSpawnNames                       3  [Kaikka,Estamel,Thon,Vepas] | [W-634,F-435454,P-343554,D-34343]
+stayBesideGoodSpawns                 3  false
+orbitTarget                          2  false
+useDrones                            2  false
+keyUnlockAll                         2  o
+HPToTurnOnRep                        2  多少血开修   修要放F5   例：此项为盾抗掉到30%开修 回到90% 停修
+HPToTurnOffRep                       2  多少血停修
+DropMTU                              2  false            刷完后是否扔MTU 需要操作：1.inventory窗口打开（快捷键B） 2.舰队机库 | false
+BMBoss                               2  true                是否打开做点功能 | true
+CapToTurnOnRep                       2  100          多少电开修 | 100
+CapToTurnOffRep                      2  0             多少电停修 | 0
+WarpStablePoints                     2  20                             你船的稳定点数，小航0，大航好像是20 | 20
+NumSquadrons                         2  3                                  你所拥有的舰载机数量，小航3，大航5 | 3
+WaitForFightersToReturn              2  false              起跳是否等舰载机全部返回 | false
+RecallDamagedSquadron                2  true               召回被怪攻击的舰载机 | true
+DamagePecentOnRecall                 2  33                   召回血量（一个舰载机损失33%以上的血量就会被召回） | 33
+KeyNextTarget                        2  n                                   快捷键设置：下一个目标 | n
+KeyReturnAndOrbitAllSquadrons        2  y        快捷键设置：返回并环绕 | y
+KeyLaunchAllSquadrons                2  f                      快捷键设置：发射所有舰载机 | f
+KeyRecallAllSquadrons                2  r                        快捷键设置：收回所有舰载机 | r
+KeyRecallSelectedSquadron            2  h                快捷键设置：召回选中的舰载机 | h
+HeavyFightersOrbitShip               2  false                 重型舰载机是否环绕航母 | false
+FightersFocusFire                    2  true                           舰载机是否集火(大航关闭此项效率更高) | true
+UseRockets                           2  false                                   轻型舰载机是否使用火箭 | true
+FireAtWill                           2  false
+GroupSizeGraceTicks                  2  60
+secGroupName                         2  b1
+ReAnchorPeriod                       2  2147483647
+OrbitFirstWreck                      2  false
+guiderName                           2  
+leadername                           2  Marathonia Vex
+GuiderAnchorType                     2  KEEPATRANGENPC
+GuiderSkipAnchorNpcDistanceM         2  8000
+ChaseNpcDistanceM                    2  100000
+GuiderEntityToAnchor                 2  []
+Guided                               2  false
+guidance                             2  false
+TurrentNames                         2  []
+AlwaysOnModuleNames                  2  [Hardener,Repairer,100,Smartbomb]
+KeyMakeBookmark                      2  b
+watchLocal                           2  true | false
+watchOverview                        2  false | true
+alertSound                           2  w_hostile.mp3
+backgroundOrder                      1  
+backgroundStates                     1  
+columnOrder                          1  
+flagOrder                            1  
+flagStates                           1  
+overviewColumns                      1  
+presets                              1  
+shipLabelOrder                       1  
+shipLabels                           1  
+stateBlinks                          1  
+stateColorsNameList                  1  
+tabSetup                             1  
+userSettings                         1  

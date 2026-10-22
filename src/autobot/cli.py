@@ -29,6 +29,7 @@ from .jdkey import (
     Mode,
     Modifier,
     MouseButton,
+    release_all,
 )
 
 MOD_ALIASES: dict[str, Modifier] = {
@@ -180,9 +181,60 @@ def cmd_press(args: argparse.Namespace) -> int:
 
 
 def cmd_release(_args: argparse.Namespace) -> int:
+    """应急：**全松** ✓ —— 多打几遍 ✓（这设备会丢"松开"包 ✗，见 release_all ✓）
+
+    两路都松 ✓：
+        * HID（``release_all`` ✓）—— 我们自己发的键 ✓
+        * 系统层（``release_os_modifiers`` ✓）—— ALT/CTRL/SHIFT/WIN ✓
+          （HID 管不着系统层 ✓；2026-10-20 的"alt 卡住"就出在系统层 ✗）
+    """
+    from .window import release_os_modifiers
+
     with JDKeyDevice() as km:
-        km.mouse(0)
-        km.keyboard(Mode.MANUAL, 0, [])
+        release_all(km, rounds=4)
+    release_os_modifiers()
+    print("全松已发（键盘修饰键 + 鼠标键，连发 4 遍；系统层修饰键也补了一发）")
+    return 0
+
+
+def cmd_switch(args: argparse.Namespace) -> int:
+    """把 EVE 客户端切到前台 ✓（切屏热键的手动版 ✓）"""
+    from . import window as _w
+
+    ok = _w.activate_client(character=getattr(args, "character", None))
+    if ok:
+        print("切屏：游戏已经到前台了 ✓")
+        return 0
+    print(f"切屏：没拿到前台 ✗（最后一步：{_w._LAST_FOCUS_STEP}）—— "
+          f"是不是最小化了 / 被别的程序占着？")
+    return 1
+
+
+def cmd_switchkey(args: argparse.Namespace) -> int:
+    """只跑**全局切屏热键** ✓（面板可以不开 ✓；Ctrl+C 退出 ✓）
+
+    做法和 EVE-O Preview 一样 ✓：``RegisterHotKey`` + 消息循环 ✓。
+    """
+    from .switchkey import GlobalHotkey
+    from .window import activate_client
+
+    spec = str(getattr(args, "spec", "ctrl+shift+f9") or "ctrl+shift+f9")
+    try:
+        hk = GlobalHotkey(spec, lambda: activate_client())
+    except ValueError as exc:
+        print(f"热键写法不对：{exc}")
+        return 2
+    if not hk.start():
+        print(f"热键 {spec} 注册失败 ✗ —— 多半是别的程序占着这个组合，换一个 ✓")
+        return 1
+    print(f"热键 {spec} 已注册 ✓ —— 按它把游戏切到前台；Ctrl+C 退出")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n退出 ✓")
+    finally:
+        hk.stop()
     return 0
 
 
@@ -252,10 +304,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("release", help="松开所有鼠标键和键盘键")
     sp.set_defaults(func=cmd_release)
 
+    sp = sub.add_parser("switch", help="把 EVE 客户端切到前台（一次）")
+    sp.add_argument("--character", default=None, help="多开时按角色名挑一个")
+    sp.set_defaults(func=cmd_switch)
+
+    sp = sub.add_parser("switchkey", help="只跑全局切屏热键（面板可以不开）")
+    sp.add_argument("--spec", default="ctrl+shift+f9",
+                    help="组合键，例：ctrl+shift+f9（默认；别用 alt+f9 —— 系统会最小化窗口 ✗）")
+    sp.set_defaults(func=cmd_switchkey)
+
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 命令行在**中文 Windows 控制台**里跑时 stdout 是 GBK ✓ ——
+    # 打 `✓` 这种字符会直接 `UnicodeEncodeError` ✗（2026-10-20 踩过：
+    # `autobot release` 明明已经松完了，最后一行 print 反而把退出码弄成 1 ✗）。
+    # 这里退一步：编不出来的字符换成 `?`，**绝不因为一句日志崩掉** ✗
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except Exception:
+        pass
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))

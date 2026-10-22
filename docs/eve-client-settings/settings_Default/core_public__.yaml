@@ -1,0 +1,48 @@
+audio:
+  eveampGain: [134370610448592816, 0.5]
+  evevoiceGain: [134370610448592816, 0.9]
+  masterVolume: [134370610448592816, 0.7]
+  suppressTurret: [134370610448592816, 0]
+  uiGain: [134370610448592816, 0.5]
+  useCombatMusic: [134370610448592816, 1]
+  useOldJukeboxOverride: [134371327342396814, 0]
+  worldVolume: [134370610448592816, 0.7]
+device:
+  DeviceSettings: [134370610198472024, null]
+  FixedWindow: [134370610198472024, 0]
+  FixedWindowSettings: [134370610210157501, null]
+  FullScreenResolution: [134370610198472024, null]
+  FullScreenSettings:
+  - 134370610210157501
+  - {adapter: 0, height: 1080, presentInterval: 1, width: 1920}
+  UIScaleFullscreen: [134370610448592816, 1.0]
+  UIScaleFullscreenSetAutomatically: [134370610448592816, true]
+  UIScaleWindowed: [134371322137631868, 0.9]
+  UIScaleWindowedSetAutomatically: [134371322137631868, false]
+  WindowMode: [134371352422985688, 1]
+  WindowedResolution: [134370610198472024, null]
+  WindowedSettings:
+  - 134371352422985688
+  - {adapter: 0, height: 1009, left: -8, presentInterval: 1, showState: 1, top: -8,
+    width: 1920}
+  antiAliasing: [134371352422985688, 0]
+  aoQuality: [134371352422985688, 3]
+  brightness: [134370610367776559, 1.0]
+  charClothSimulation: [134370610448592816, 1]
+  charTextureQuality: [134371322015174939, 2]
+  dofEnabled: [134371322015174939, false]
+  fastCharacterCreation: [134371322015174939, 1]
+  frameGeneration: [134371352422985688, false]
+  lodQuality: [134371352422985688, 2]
+  postProcessingQuality: [134371352422985688, 0]
+  reflectionQuality: [134371352422985688, 3]
+  shaderQuality: [134371352422985688, 1]
+  shadowQuality: [134371352422985688, 0]
+  textureQuality: [134371352422985688, 2]
+  upscalingSetting: [134371322137631868, 1]
+  upscalingTechnique: [134371352422985688, 0]
+  volumetricQuality: [134371352422985688, 0]
+generic: {}
+ui:
+  __migrate_existing_font_size_settings_down_one_size__: [134371322137631868, true]
+  clientFontSize: [134371352210005584, 5]
